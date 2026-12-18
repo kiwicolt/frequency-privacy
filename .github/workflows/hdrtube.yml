@@ -37,6 +37,10 @@ jobs:
             hdrtube/native/out
           key: native-${{ hashFiles('hdrtube/native/build_native.sh') }}
       - name: Build APK
+        env:
+          # The app's own OAuth client (repository secrets); empty means users enter their own.
+          HDRTUBE_OAUTH_CLIENT_ID: ${{ secrets.HDRTUBE_OAUTH_CLIENT_ID }}
+          HDRTUBE_OAUTH_CLIENT_SECRET: ${{ secrets.HDRTUBE_OAUTH_CLIENT_SECRET }}
         run: ./gradlew --no-daemon assembleRelease || (sleep 60 && ./gradlew --no-daemon assembleRelease) || (sleep 180 && ./gradlew --no-daemon assembleRelease)
       - uses: actions/upload-artifact@v4
         with:

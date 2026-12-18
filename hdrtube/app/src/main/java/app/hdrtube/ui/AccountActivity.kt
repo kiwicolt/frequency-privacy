@@ -78,7 +78,9 @@ class AccountActivity : ComponentActivity() {
   private fun renderReady() {
     text("Sign in to see your Subscriptions, Liked videos and playlists. Access is read-only.")
     button("Sign in with Google") { startSignIn() }.requestFocus()
-    button("Change OAuth client") { account.clientId = ""; account.clientSecret = ""; render() }
+    if (!account.hasBuiltInClient) {
+      button("Change OAuth client") { account.clientId = ""; account.clientSecret = ""; render() }
+    }
   }
 
   private fun renderSignedIn() {

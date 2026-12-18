@@ -35,21 +35,35 @@ The realistic target is **1080p HDR** at up to 60 fps. The default cap is
 
 ### Signing in (Subscriptions, Liked videos, playlists)
 
-Sign-in uses the official YouTube Data API with **your own** free Google Cloud
-OAuth client, read-only. One-time setup, easiest on a computer:
+For users, signing in is: **Sign in → Sign in with Google**, then enter the
+code shown on screen at google.com/device on a phone. Access is read-only,
+through the official YouTube Data API.
 
-1. Go to <https://console.cloud.google.com>, create a project.
-2. *APIs & Services → Library* → enable **YouTube Data API v3**.
-3. *Google Auth Platform* (OAuth consent screen) → *External*; fill in an
-   app name and your email. Under *Audience*, press **Publish app**. Apps
-   left in "Testing" have their sign-ins expire after 7 days. Google will
-   show an "unverified app" warning when you sign in; choose *Advanced →
-   continue*, since it's your own app.
-4. *Clients → Create client* → type **TVs and Limited Input devices**.
-   Copy the client ID and secret.
-5. In HDRTube: **Sign in** → paste both (on the Shield, the Google TV app on
-   your phone has a keyboard you can paste into) → **Sign in with Google**.
-   Go to google.com/device on your phone and enter the code shown on the TV.
+That works out of the box when the build carries the app's own OAuth client,
+which the publisher sets up once (users never see this):
+
+1. At <https://console.cloud.google.com>, create a project and enable
+   **YouTube Data API v3** (*APIs & Services → Library*).
+2. *Google Auth Platform* → *Branding*: app name, support email, and links to
+   a home page and privacy policy. *Audience*: **External**, then **Publish
+   app** (apps left in "Testing" log users out after 7 days and only allow
+   listed test users).
+3. *Data access*: add the scope `.../auth/youtube.readonly`.
+4. *Clients → Create client* → **TVs and Limited Input devices**.
+5. In the GitHub repository: *Settings → Secrets and variables → Actions*, add
+   `HDRTUBE_OAUTH_CLIENT_ID` and `HDRTUBE_OAUTH_CLIENT_SECRET`. The next CI
+   build includes them. (For local builds, put the same two names in
+   `~/.gradle/gradle.properties`.)
+
+Until Google verifies the app (*Verification centre*; `youtube.readonly` is a
+"sensitive" scope, so expect a privacy-policy review and a short demo video),
+users see an "unverified app" warning (*Advanced → Go to HDRTube*) and sign-ins
+are capped at 100 users. The 10,000-unit daily API quota is shared by all
+users; a Subscriptions refresh costs about (subscriptions / 50) + 4 units, and
+a quota increase can be requested in the console.
+
+Builds without a built-in client fall back to asking for a client ID and
+secret on the Sign in screen.
 
 Once signed in, the top row gains **Subscriptions** (newest uploads from the
 channels you follow; Shorts and not-yet-started premieres are hidden),

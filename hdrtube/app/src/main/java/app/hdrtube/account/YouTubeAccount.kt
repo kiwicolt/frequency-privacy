@@ -19,12 +19,17 @@ class AccountException(message: String) : Exception(message)
 class YouTubeAccount(context: Context) {
   private val sp = context.applicationContext.getSharedPreferences("account", Context.MODE_PRIVATE)
 
+  /** True when this build carries its own OAuth client, so users need no setup. */
+  val hasBuiltInClient get() = app.hdrtube.BuildConfig.OAUTH_CLIENT_ID.isNotBlank() &&
+    app.hdrtube.BuildConfig.OAUTH_CLIENT_SECRET.isNotBlank()
+
+  /** A user-entered client, if any, else the built-in one. Setting "" reverts to built-in. */
   var clientId: String
-    get() = sp.getString("clientId", "") ?: ""
+    get() = sp.getString("clientId", "").orEmpty().ifBlank { app.hdrtube.BuildConfig.OAUTH_CLIENT_ID }
     set(v) = sp.edit().putString("clientId", v.trim()).apply()
 
   var clientSecret: String
-    get() = sp.getString("clientSecret", "") ?: ""
+    get() = sp.getString("clientSecret", "").orEmpty().ifBlank { app.hdrtube.BuildConfig.OAUTH_CLIENT_SECRET }
     set(v) = sp.edit().putString("clientSecret", v.trim()).apply()
 
   /** The signed-in YouTube channel's name, for display. */

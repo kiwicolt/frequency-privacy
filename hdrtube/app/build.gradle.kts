@@ -14,6 +14,8 @@ android {
   compileSdk = 36
   ndkVersion = "29.0.14206865"
 
+  buildFeatures { buildConfig = true }
+
   defaultConfig {
     applicationId = "app.hdrtube"
     minSdk = 24
@@ -21,6 +23,12 @@ android {
     versionCode = 1
     versionName = "0.1.0"
     ndk { abiFilters += abis }
+    // The app's own Google OAuth client, so users can sign in without any setup.
+    // Supplied at build time (CI secret or ~/.gradle/gradle.properties), never committed.
+    fun cfg(name: String) = (System.getenv(name)?.takeIf { it.isNotBlank() } ?: (project.findProperty(name) as String?) ?: "")
+      .replace("\\", "").replace("\"", "")
+    buildConfigField("String", "OAUTH_CLIENT_ID", "\"${cfg("HDRTUBE_OAUTH_CLIENT_ID")}\"")
+    buildConfigField("String", "OAUTH_CLIENT_SECRET", "\"${cfg("HDRTUBE_OAUTH_CLIENT_SECRET")}\"")
     externalNativeBuild {
       cmake {
         arguments += listOf("-DNATIVE_OUT_DIR=${nativeOut.absolutePath}", "-DANDROID_STL=c++_static")
