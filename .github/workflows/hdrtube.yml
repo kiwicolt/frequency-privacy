@@ -1,0 +1,36 @@
+name: hdrtube APK
+
+on:
+  push:
+    paths: ["hdrtube/**", ".github/workflows/hdrtube.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: hdrtube
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Install NDK, CMake and native build tools
+        run: |
+          sdkmanager "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0"
+          sudo apt-get update && sudo apt-get install -y meson ninja-build nasm pkg-config
+      - uses: actions/cache@v4
+        with:
+          path: |
+            hdrtube/native/src
+            hdrtube/native/out
+          key: native-${{ hashFiles('hdrtube/native/build_native.sh') }}
+      - name: Build APK
+        run: ./gradlew --no-daemon assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hdrtube-apk
+          path: hdrtube/app/build/outputs/apk/release/app-release.apk

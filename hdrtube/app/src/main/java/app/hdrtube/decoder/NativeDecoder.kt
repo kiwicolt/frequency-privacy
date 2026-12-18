@@ -1,0 +1,58 @@
+package app.hdrtube.decoder
+
+import androidx.media3.decoder.VideoDecoderOutputBuffer
+import java.nio.ByteBuffer
+
+/** JNI entry points of libsoftdec.so (see app/src/main/cpp/softdec_jni.cc). */
+object NativeDecoder {
+  const val OK = 0
+  const val AGAIN = 1
+  const val EOF = 2
+  const val ERROR = -1
+  const val UNSUPPORTED_LAYOUT = -2
+
+  const val CODEC_AV1 = 1
+  const val CODEC_VP9 = 2
+
+  // Indices into the meta array filled by nReceive.
+  const val META_WIDTH = 0
+  const val META_HEIGHT = 1
+  const val META_BIT_DEPTH = 2
+  const val META_PRIMARIES = 3
+  const val META_TRANSFER = 4
+  const val META_MATRIX = 5
+  const val META_FULL_RANGE = 6
+  const val META_HAS_MDCV = 7
+  const val META_MDCV_RX = 8 // then RY GX GY BX BY WX WY
+  const val META_MDCV_MAX_LUM = 16
+  const val META_MDCV_MIN_LUM = 17
+  const val META_HAS_CLL = 18
+  const val META_MAX_CLL = 19
+  const val META_MAX_FALL = 20
+  const val META_COUNT = 21
+
+  val isAvailable: Boolean by lazy {
+    try {
+      System.loadLibrary("softdec")
+      true
+    } catch (t: Throwable) {
+      // Already loaded some other way (e.g. System.load in host tests)?
+      try {
+        nVersion(CODEC_AV1)
+        true
+      } catch (u: Throwable) {
+        false
+      }
+    }
+  }
+
+  @JvmStatic external fun nOpen(codec: Int, threads: Int, maxFrameDelay: Int, filmGrain: Boolean): Long
+  @JvmStatic external fun nOpenError(): String
+  @JvmStatic external fun nSend(ctx: Long, data: ByteBuffer, offset: Int, size: Int, pts: Long): Int
+  @JvmStatic external fun nDrain(ctx: Long): Int
+  @JvmStatic external fun nReceive(ctx: Long, out: VideoDecoderOutputBuffer, meta: IntArray, pts: LongArray): Int
+  @JvmStatic external fun nFlush(ctx: Long)
+  @JvmStatic external fun nClose(ctx: Long)
+  @JvmStatic external fun nLastError(ctx: Long): String
+  @JvmStatic external fun nVersion(codec: Int): String
+}
