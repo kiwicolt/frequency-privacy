@@ -35,16 +35,6 @@ jobs:
         run: |
           TC=$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin
           mkdir -p ../benchkit
-          # 32-bit app process driving the 64-bit helper: the Shield TV 2019 setup.
-          echo "== armeabi-v7a client + arm64 helper process (delay=4) ==" | tee -a $GITHUB_STEP_SUMMARY
-          for clip in $clips; do
-            codec=vp9; case $clip in *av1*) codec=av1 ;; esac
-            for rep in 1 2; do
-              run ./bench-armeabi-v7a $codec $clip 4 8 4 0 0
-              run ./bench-armeabi-v7a $codec $clip 4 8 4 0 0 ./hdrdec_helper-arm64
-              run ./bench-arm64-v8a $codec $clip 4 8 4 0 0
-            done
-          done
           for abi in arm64-v8a armeabi-v7a; do
             case $abi in
               arm64-v8a) CC=$TC/aarch64-linux-android24-clang; X="" ;;
@@ -81,12 +71,22 @@ jobs:
       - name: Run benchmarks
         working-directory: benchkit
         run: |
-          chmod +x bench-*
+          chmod +x bench-* hdrdec_helper-arm64
           { echo '```'; lscpu | grep -E 'Model name|^CPU\(s\)|MHz|Vendor'; echo; } >> $GITHUB_STEP_SUMMARY
           clips=""
           for c in yt_vp9_1080p60_hdr.ivf yt_av1_1080p60_hdr.ivf; do [ -f $c ] && clips="$clips $c"; done
           [ -z "$clips" ] && clips="bench_vp9_1080p60_10bit.ivf bench_av1_1080p60_10bit.ivf"
           run() { "$@" 2>&1 | tee -a $GITHUB_STEP_SUMMARY; }
+          # 32-bit app process driving the 64-bit helper: the Shield TV 2019 setup.
+          echo "== armeabi-v7a client + arm64 helper process (delay=4) ==" | tee -a $GITHUB_STEP_SUMMARY
+          for clip in $clips; do
+            codec=vp9; case $clip in *av1*) codec=av1 ;; esac
+            for rep in 1 2; do
+              run ./bench-armeabi-v7a $codec $clip 4 8 4 0 0
+              run ./bench-armeabi-v7a $codec $clip 4 8 4 0 0 ./hdrdec_helper-arm64
+              run ./bench-arm64-v8a $codec $clip 4 8 4 0 0
+            done
+          done
           for abi in arm64-v8a armeabi-v7a; do
             if ! ./bench-$abi av1 bench_av1_1080p60_10bit.ivf 1 0.1 >/dev/null 2>&1; then
               echo "$abi: cannot run on this CPU (no AArch32 support?)" | tee -a $GITHUB_STEP_SUMMARY; continue
