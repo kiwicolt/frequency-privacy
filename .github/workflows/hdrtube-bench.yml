@@ -1,0 +1,89 @@
+name: hdrtube decoder benchmark
+
+# Measures software-decode throughput of the exact Android binaries (static
+# NDK builds of softdec + dav1d + ffvp9) on real ARM cores, for both the
+# 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) builds.
+on:
+  workflow_dispatch:
+  push:
+    paths: ["hdrtube/native/test/softdec_bench.c", "hdrtube/app/src/main/cpp/softdec.*", ".github/workflows/hdrtube-bench.yml"]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: hdrtube } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+      - name: Install NDK and tools
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          sudo apt-get update -q && sudo apt-get install -y -q meson ninja-build nasm pkg-config ffmpeg
+      - uses: actions/cache@v4
+        with:
+          path: |
+            hdrtube/native/src
+            hdrtube/native/out
+          key: native-${{ hashFiles('hdrtube/native/build_native.sh') }}
+      - name: Build native libraries
+        run: ./gradlew --no-daemon :app:buildNativeLibs
+      - name: Build static benchmark executables
+        run: |
+          TC=$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin
+          mkdir -p ../benchkit
+          for abi in arm64-v8a armeabi-v7a; do
+            case $abi in
+              arm64-v8a) CC=$TC/aarch64-linux-android24-clang; X="" ;;
+              armeabi-v7a) CC=$TC/armv7a-linux-androideabi24-clang; X="-mfpu=neon" ;;
+            esac
+            L=native/out/$abi/lib
+            $CC -O2 $X -static -Inative/out/$abi/include app/src/main/cpp/softdec.c native/test/softdec_bench.c \
+              $L/libavcodec.a $L/libavutil.a $L/libdav1d.a -lm -o ../benchkit/bench-$abi
+          done
+          cp app/src/main/assets/bench_*.ivf ../benchkit/
+      - name: Fetch real YouTube HDR streams (best effort)
+        continue-on-error: true
+        run: |
+          mkdir -p ../yt
+          ./gradlew --no-daemon -q testDebugUnitTest --tests '*YouTubeLiveTest.mediaDownloadWorks' \
+            -Dhdrtube.live=true -Dhdrtube.outdir=$PWD/../yt
+          ffmpeg -v error -i ../yt/itag335.bin -c copy ../benchkit/yt_vp9_1080p60_hdr.ivf
+          ffmpeg -v error -i ../yt/itag699.bin -c copy ../benchkit/yt_av1_1080p60_hdr.ivf
+          ls -la ../benchkit
+      - uses: actions/upload-artifact@v4
+        with: { name: benchkit, path: benchkit, retention-days: 3 }
+
+  bench:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: benchkit, path: benchkit }
+      - name: Run benchmarks
+        working-directory: benchkit
+        run: |
+          chmod +x bench-*
+          { echo '```'; lscpu | grep -E 'Model name|^CPU\(s\)|MHz|Vendor'; echo; } >> $GITHUB_STEP_SUMMARY
+          clips=""
+          for c in yt_vp9_1080p60_hdr.ivf yt_av1_1080p60_hdr.ivf; do [ -f $c ] && clips="$clips $c"; done
+          [ -z "$clips" ] && clips="bench_vp9_1080p60_10bit.ivf bench_av1_1080p60_10bit.ivf"
+          run() { "$@" 2>&1 | tee -a $GITHUB_STEP_SUMMARY; }
+          for abi in arm64-v8a armeabi-v7a; do
+            if ! ./bench-$abi av1 bench_av1_1080p60_10bit.ivf 1 0.1 >/dev/null 2>&1; then
+              echo "$abi: cannot run on this CPU (no AArch32 support?)" | tee -a $GITHUB_STEP_SUMMARY; continue
+            fi
+            echo "== $abi ==" | tee -a $GITHUB_STEP_SUMMARY
+            for clip in $clips; do
+              codec=vp9; case $clip in *av1*) codec=av1 ;; esac
+              echo "-- $clip" | tee -a $GITHUB_STEP_SUMMARY
+              for t in 1 4; do for rep in 1 2; do run ./bench-$abi $codec $clip $t 8 0 0 0; done; done
+              for rep in 1 2; do run ./bench-$abi $codec $clip 4 8 0 1 0; done
+              for sk in 1 2; do for rep in 1 2; do run ./bench-$abi $codec $clip 4 8 0 0 $sk; done; done
+              if [ $codec = av1 ]; then for fd in 1 2 4 8; do run ./bench-$abi av1 $clip 4 8 $fd 0 0; done; fi
+            done
+          done
+          echo '```' >> $GITHUB_STEP_SUMMARY

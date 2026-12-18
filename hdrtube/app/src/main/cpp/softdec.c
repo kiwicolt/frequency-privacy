@@ -56,6 +56,8 @@ static int dav1d_open_impl(SdDecoder* d, const SdOptions* o) {
   s.apply_grain = o->apply_film_grain ? 1 : 0;
   s.all_layers = 0;
   s.output_invisible_frames = 0;
+  if (o->skip_filters >= 2) s.inloop_filters = DAV1D_INLOOPFILTER_NONE;
+  else if (o->skip_filters == 1) s.inloop_filters = DAV1D_INLOOPFILTER_DEBLOCK | DAV1D_INLOOPFILTER_CDEF;
   int r = dav1d_open(&d->dav1d, &s);
   if (r < 0) {
     set_error(d, "dav1d_open failed: %d", r);
@@ -171,6 +173,7 @@ static int ffvp9_open_impl(SdDecoder* d, const SdOptions* o) {
   d->av->thread_count = o->threads > 0 ? o->threads : 0;
   // Frame threading scales best; slice (tile) threading helps on top of it.
   d->av->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+  if (o->skip_filters >= 1) d->av->skip_loop_filter = AVDISCARD_NONKEY;
   int r = avcodec_open2(d->av, codec, NULL);
   if (r < 0) {
     set_error(d, "avcodec_open2 failed: %s", av_err2str(r));

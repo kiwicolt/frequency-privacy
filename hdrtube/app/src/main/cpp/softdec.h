@@ -78,6 +78,13 @@ typedef struct SdOptions {
   int threads;          // 0 = backend default
   int max_frame_delay;  // AV1 only, 0 = auto
   int apply_film_grain; // AV1 only
+  // Speed over exactness, for when the CPU can't keep up. These filters are
+  // in-loop, so skipping them makes later frames drift slightly from what the
+  // encoder intended until the next keyframe.
+  //   0 = decode exactly
+  //   1 = AV1: skip loop restoration;     VP9: skip deblocking on non-key frames
+  //   2 = AV1: also skip CDEF and deblocking
+  int skip_filters;
 } SdOptions;
 
 SdDecoder* sd_open(int codec, const SdOptions* options, char* err, size_t err_len);
