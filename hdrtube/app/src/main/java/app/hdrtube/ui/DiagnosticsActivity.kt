@@ -14,6 +14,8 @@ import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import app.hdrtube.R
 import app.hdrtube.decoder.Benchmark
+import app.hdrtube.decoder.DecoderHelper
+import app.hdrtube.util.Prefs
 import app.hdrtube.decoder.NativeDecoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -22,6 +24,8 @@ import kotlinx.coroutines.withContext
 /** Shows what the device can do for HDR, and benchmarks the software decoders. */
 class DiagnosticsActivity : ComponentActivity() {
   private lateinit var out: TextView
+  private lateinit var apply: Button
+  private var last: Benchmark.Result? = null
 
   private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
@@ -29,7 +33,7 @@ class DiagnosticsActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(48), dp(32), dp(48), dp(32)) }
     val bench = Button(this).apply {
-      text = "Run decoder benchmark (1080p 10-bit, ~30 s)"
+      text = "Run decoder benchmark (1080p60 HDR, ~30 s)"
       isAllCaps = false
       setTextColor(Color.WHITE)
       background = getDrawable(R.drawable.button_bg)
@@ -37,6 +41,16 @@ class DiagnosticsActivity : ComponentActivity() {
       setOnClickListener { runBenchmark() }
     }
     col.addView(bench)
+    apply = Button(this).apply {
+      text = "Apply recommended settings"
+      isAllCaps = false
+      setTextColor(Color.WHITE)
+      background = getDrawable(R.drawable.button_bg)
+      setPadding(dp(24), 0, dp(24), 0)
+      visibility = android.view.View.GONE
+      setOnClickListener { applyRecommended() }
+    }
+    col.addView(apply)
     out = TextView(this).apply {
       setTextColor(Color.WHITE)
       typeface = android.graphics.Typeface.MONOSPACE
@@ -53,6 +67,7 @@ class DiagnosticsActivity : ComponentActivity() {
     val sb = StringBuilder()
     sb.append("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}), Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}\n")
     sb.append("ABIs: ${Build.SUPPORTED_ABIS.joinToString()}  CPU cores: ${Runtime.getRuntime().availableProcessors()}\n")
+    sb.append("64-bit decoder process: ${DecoderHelper.unavailableReason(this) ?: "available"}\n")
     sb.append("Native decoders: ")
     if (NativeDecoder.isAvailable) {
       sb.append("dav1d ${NativeDecoder.nVersion(NativeDecoder.CODEC_AV1)}, FFmpeg ${NativeDecoder.nVersion(NativeDecoder.CODEC_VP9)}\n")
@@ -95,10 +110,28 @@ class DiagnosticsActivity : ComponentActivity() {
   }
 
   private fun runBenchmark() {
-    out.text = deviceInfo() + "\nBenchmarking… (decoding as fast as possible)\n"
+    val info = deviceInfo()
+    out.text = info + "\nBenchmarking… (decoding as fast as possible)\n"
+    apply.visibility = android.view.View.GONE
     lifecycleScope.launch {
-      val results = withContext(Dispatchers.Default) { Benchmark.runAll(this@DiagnosticsActivity) }
-      out.text = deviceInfo() + "\n" + results
+      val r = withContext(Dispatchers.Default) {
+        Benchmark.run(this@DiagnosticsActivity) { msg -> runOnUiThread { out.text = info + "\n" + msg + "\n" } }
+      }
+      last = r
+      val rec = if (r.best == null) "" else
+        "\nRecommended: codec '${r.recommendedCodec.label}', 64-bit process ${if (r.recommendedHelper) "on" else "off"}, " +
+          "max resolution ${r.recommendedMaxHeight}p\n"
+      out.text = info + "\n" + r.report + rec
+      if (r.best != null) apply.visibility = android.view.View.VISIBLE
     }
+  }
+
+  private fun applyRecommended() {
+    val r = last ?: return
+    val prefs = Prefs(this)
+    prefs.codec = r.recommendedCodec
+    prefs.use64BitDecoder = r.recommendedHelper
+    prefs.maxHeight = r.recommendedMaxHeight
+    android.widget.Toast.makeText(this, "Settings updated", android.widget.Toast.LENGTH_SHORT).show()
   }
 }
