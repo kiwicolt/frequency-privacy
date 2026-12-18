@@ -64,10 +64,17 @@ android {
 
   packaging {
     resources.excludes += listOf("META-INF/*.kotlin_module", "META-INF/versions/**")
-    jniLibs.useLegacyPackaging = false
+    // Extract native libraries to disk at install: the 64-bit decoder helper
+    // (lib/armeabi-v7a/libhdrdec64.so) must exist as an executable file.
+    jniLibs.useLegacyPackaging = true
   }
   androidResources { noCompress += "ivf" }
+
+  sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("generated/hdrhelper/jniLibs"))
 }
+
+// The helper needs the arm64 decoder libraries even when only armeabi-v7a ships.
+val nativeAbis = if ("armeabi-v7a" in abis && "arm64-v8a" !in abis) abis + "arm64-v8a" else abis
 
 // Build dav1d + FFmpeg for each ABI before CMake runs.
 val buildNativeLibs by tasks.registering(Exec::class) {
@@ -76,10 +83,34 @@ val buildNativeLibs by tasks.registering(Exec::class) {
   inputs.file(script)
   outputs.dir(nativeOut)
   environment("ANDROID_NDK_HOME", ndk.absolutePath)
-  commandLine("bash", "-c", abis.joinToString(" && ") { "'${script.absolutePath}' $it '${nativeOut.absolutePath}'" })
+  commandLine("bash", "-c", nativeAbis.joinToString(" && ") { "'${script.absolutePath}' $it '${nativeOut.absolutePath}'" })
 }
 tasks.matching { it.name.startsWith("configureCMake") || it.name.startsWith("buildCMake") }
   .configureEach { dependsOn(buildNativeLibs) }
+
+// 64-bit decoder helper (see cpp/sdproto.h): a static AArch64 executable of
+// dav1d + ffvp9, shipped in the 32-bit lib folder so 32-bit-userspace devices
+// such as the Shield TV 2019 can run the decoders as 64-bit code.
+val helperOut = layout.buildDirectory.dir("generated/hdrhelper/jniLibs/armeabi-v7a")
+val buildDecoderHelper by tasks.registering(Exec::class) {
+  dependsOn(buildNativeLibs)
+  val cpp = file("src/main/cpp")
+  val prefix = File(nativeOut, "arm64-v8a")
+  val out = helperOut.get().file("libhdrdec64.so").asFile
+  inputs.files(fileTree(cpp) { include("softdec.*", "sdproto.h", "hdrdec_helper.c") })
+  outputs.file(out)
+  enabled = "armeabi-v7a" in abis
+  doFirst { out.parentFile.mkdirs() }
+  val clang = android.ndkDirectory.resolve("toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang")
+  commandLine(
+    clang.absolutePath, "-O2", "-static", "-s", "-DSD_NO_REMOTE", "-I${prefix}/include",
+    "${cpp}/softdec.c", "${cpp}/hdrdec_helper.c",
+    "${prefix}/lib/libavcodec.a", "${prefix}/lib/libavutil.a", "${prefix}/lib/libdav1d.a", "-lm",
+    "-o", out.absolutePath,
+  )
+}
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }
+  .configureEach { dependsOn(buildDecoderHelper) }
 
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
 

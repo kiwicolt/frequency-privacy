@@ -60,6 +60,14 @@ class SettingsActivity : ComponentActivity() {
     row("Auto-lower resolution on frame drops", if (prefs.autoDowngrade) "On" else "Off", "") {
       prefs.autoDowngrade = !prefs.autoDowngrade
     }
+    val helperWhy = app.hdrtube.decoder.DecoderHelper.unavailableReason(this)
+    row("64-bit decoder process", when {
+      helperWhy != null -> "Not used ($helperWhy)"
+      prefs.use64BitDecoder -> "On"
+      else -> "Off"
+    }, "On a Shield TV the app runs as 32-bit code; decoding in a separate 64-bit process is 20-35% faster. Turn off only to troubleshoot.") {
+      prefs.use64BitDecoder = !prefs.use64BitDecoder
+    }
     row("Stats overlay", if (prefs.showStats) "On" else "Off", "Also toggled in the player with the Menu / Info key.") {
       prefs.showStats = !prefs.showStats
     }

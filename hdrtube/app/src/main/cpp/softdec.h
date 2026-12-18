@@ -85,6 +85,9 @@ typedef struct SdOptions {
   //   1 = AV1: skip loop restoration;     VP9: skip deblocking on non-key frames
   //   2 = AV1: also skip CDEF and deblocking
   int skip_filters;
+  // If set, decode in a separate helper process (hdrdec_helper) started from
+  // this path, e.g. a 64-bit build on a 32-bit userspace. See sdproto.h.
+  const char* helper_path;
 } SdOptions;
 
 SdDecoder* sd_open(int codec, const SdOptions* options, char* err, size_t err_len);
@@ -92,10 +95,19 @@ int sd_send(SdDecoder* d, const uint8_t* data, size_t size, int64_t pts);
 int sd_drain(SdDecoder* d);
 int sd_receive(SdDecoder* d, SdPicture* out);
 void sd_release_picture(SdDecoder* d, SdPicture* pic);
+// Moves a received picture out of the decoder so it can be kept after the
+// next sd_receive() and released from any thread, even after sd_close():
+// the backends' frame pools are reference-counted. *pic is emptied; the
+// returned copy stays valid until sd_free_detached().
+SdPicture* sd_detach_picture(SdDecoder* d, SdPicture* pic);
+void sd_free_detached(SdPicture* detached);
 void sd_flush(SdDecoder* d);
 void sd_close(SdDecoder* d);
 const char* sd_last_error(SdDecoder* d);
 const char* sd_version(int codec);
+// Version of the decoder actually in use (the helper's, for remote decoders).
+const char* sd_backend_version(SdDecoder* d);
+int sd_is_remote(SdDecoder* d);
 
 #ifdef __cplusplus
 }

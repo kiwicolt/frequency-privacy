@@ -6,7 +6,7 @@ name: hdrtube decoder benchmark
 on:
   workflow_dispatch:
   push:
-    paths: ["hdrtube/native/test/softdec_bench.c", "hdrtube/app/src/main/cpp/softdec.*", ".github/workflows/hdrtube-bench.yml"]
+    paths: ["hdrtube/native/test/softdec_bench.c", "hdrtube/app/src/main/cpp/*.c", "hdrtube/app/src/main/cpp/*.h", ".github/workflows/hdrtube-bench.yml"]
 
 jobs:
   build:
@@ -35,15 +35,30 @@ jobs:
         run: |
           TC=$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin
           mkdir -p ../benchkit
+          # 32-bit app process driving the 64-bit helper: the Shield TV 2019 setup.
+          echo "== armeabi-v7a client + arm64 helper process (delay=4) ==" | tee -a $GITHUB_STEP_SUMMARY
+          for clip in $clips; do
+            codec=vp9; case $clip in *av1*) codec=av1 ;; esac
+            for rep in 1 2; do
+              run ./bench-armeabi-v7a $codec $clip 4 8 4 0 0
+              run ./bench-armeabi-v7a $codec $clip 4 8 4 0 0 ./hdrdec_helper-arm64
+              run ./bench-arm64-v8a $codec $clip 4 8 4 0 0
+            done
+          done
           for abi in arm64-v8a armeabi-v7a; do
             case $abi in
               arm64-v8a) CC=$TC/aarch64-linux-android24-clang; X="" ;;
               armeabi-v7a) CC=$TC/armv7a-linux-androideabi24-clang; X="-mfpu=neon" ;;
             esac
             L=native/out/$abi/lib
-            $CC -O2 $X -static -Inative/out/$abi/include app/src/main/cpp/softdec.c native/test/softdec_bench.c \
-              $L/libavcodec.a $L/libavutil.a $L/libdav1d.a -lm -o ../benchkit/bench-$abi
+            $CC -O2 $X -static -Inative/out/$abi/include app/src/main/cpp/softdec.c app/src/main/cpp/sdremote.c \
+              native/test/softdec_bench.c $L/libavcodec.a $L/libavutil.a $L/libdav1d.a -lm -ldl -o ../benchkit/bench-$abi
           done
+          # The 64-bit decoder helper exactly as the APK ships it.
+          L=native/out/arm64-v8a/lib
+          $TC/aarch64-linux-android24-clang -O2 -static -s -DSD_NO_REMOTE -Inative/out/arm64-v8a/include \
+            app/src/main/cpp/softdec.c app/src/main/cpp/hdrdec_helper.c \
+            $L/libavcodec.a $L/libavutil.a $L/libdav1d.a -lm -o ../benchkit/hdrdec_helper-arm64
           cp app/src/main/assets/bench_*.ivf ../benchkit/
       - name: Fetch real YouTube HDR streams (best effort)
         continue-on-error: true

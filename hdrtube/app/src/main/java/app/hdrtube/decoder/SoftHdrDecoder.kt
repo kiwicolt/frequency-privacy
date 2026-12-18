@@ -4,14 +4,27 @@ import androidx.media3.common.C
 import androidx.media3.decoder.Decoder
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.decoder.VideoDecoderOutputBuffer
+import android.os.Process
 import java.util.concurrent.Executor
+import java.util.concurrent.SynchronousQueue
 
 /** Decoder settings chosen by the user / the device benchmark. */
 data class DecoderConfig(
   val threads: Int = Runtime.getRuntime().availableProcessors(),
-  /** dav1d frame delay; 0 = dav1d default (frame threading on). */
-  val av1MaxFrameDelay: Int = 0,
+  /**
+   * dav1d's frame pipeline depth (frames decoded in parallel). dav1d's own
+   * default for 4 threads is 2; one frame per thread measured 32-39% faster
+   * on ARM cores, at the cost of a few frames of latency and memory.
+   */
+  val av1MaxFrameDelay: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 8),
   val av1FilmGrain: Boolean = true,
+  /** See SdOptions.skip_filters: 0 exact, 1/2 skip in-loop filters to save CPU. */
+  val skipFilters: Int = 0,
+  /**
+   * Path of the 64-bit decoder helper executable, or null to decode in this
+   * process. See [DecoderHelper]. Falls back to in-process if it can't start.
+   */
+  val helperPath: String? = null,
   val inputBuffers: Int = 8,
   val outputBuffers: Int = 6,
 )
@@ -40,7 +53,7 @@ class SoftHdrDecoder(
 
   private val lock = Object()
   private val nativeLock = Object()
-  private val ctx: Long
+  @Volatile private var ctx: Long = 0L
 
   private val availableInputs = ArrayDeque<DecoderInputBuffer>()
   private val queuedInputs = ArrayDeque<DecoderInputBuffer>()
@@ -68,9 +81,43 @@ class SoftHdrDecoder(
   @Volatile var decodedFrames = 0L
     private set
 
+  /** Why the helper process couldn't be used, if it was requested and failed. */
+  @Volatile var helperError: String? = null
+    private set
+
+  val isRemote: Boolean get() = NativeDecoder.nIsRemote(ctx)
+
+  private val handleOut = LongArray(1)
+
   init {
-    ctx = NativeDecoder.nOpen(codec, config.threads, config.av1MaxFrameDelay, config.av1FilmGrain)
-    if (ctx == 0L) throw SoftDecoderException("Failed to open decoder: ${NativeDecoder.nOpenError()}")
+    // The decoder is opened on its own thread, after lowering that thread's
+    // nice value: dav1d and FFmpeg create their worker threads inside open,
+    // and Linux threads inherit the creator's priority. This puts all decode
+    // workers at DISPLAY priority: above ordinary app work, below audio and
+    // below the GL render thread (URGENT_DISPLAY), so presenting a decoded
+    // frame on time is never starved by decoding the next ones.
+    val opened = SynchronousQueue<Long>()
+    thread = Thread({
+      runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+      var c = 0L
+      if (config.helperPath != null) {
+        c = NativeDecoder.nOpen(codec, config.threads, config.av1MaxFrameDelay, config.av1FilmGrain,
+          config.skipFilters, config.helperPath)
+        if (c == 0L) {
+          helperError = NativeDecoder.nOpenError()
+          android.util.Log.w("HdrTube", "64-bit decoder process unavailable, decoding in-process: $helperError")
+        }
+      }
+      if (c == 0L) {
+        c = NativeDecoder.nOpen(codec, config.threads, config.av1MaxFrameDelay, config.av1FilmGrain,
+          config.skipFilters, null)
+      }
+      ctx = c
+      opened.put(c)
+      if (c != 0L) runLoop()
+    }, "HdrTube:SoftDecoder")
+    thread.start()
+    if (opened.take() == 0L) throw SoftDecoderException("Failed to open decoder: ${NativeDecoder.nOpenError()}")
     repeat(config.inputBuffers) {
       val b = DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_DIRECT)
       b.ensureSpaceForWrite(initialInputSize)
@@ -79,15 +126,10 @@ class SoftHdrDecoder(
     repeat(config.outputBuffers) {
       availableOutputs.addLast(HdrFrame { releaseOutputBuffer(it as HdrFrame) })
     }
-    thread = Thread({ runLoop() }, "HdrTube:SoftDecoder").apply {
-      priority = Thread.MAX_PRIORITY - 1
-      start()
-    }
   }
 
   override fun getName(): String =
-    if (codec == NativeDecoder.CODEC_AV1) "dav1d-${NativeDecoder.nVersion(codec)}"
-    else "ffvp9-${NativeDecoder.nVersion(codec)}"
+    (if (codec == NativeDecoder.CODEC_AV1) "dav1d-" else "ffvp9-") + NativeDecoder.nBackendVersion(ctx)
 
   override fun setOutputStartTimeUs(outputStartTimeUs: Long) {
     this.outputStartTimeUs = outputStartTimeUs
@@ -148,6 +190,7 @@ class SoftHdrDecoder(
   }
 
   private fun releaseOutputBuffer(buffer: HdrFrame) = synchronized(lock) {
+    buffer.releaseNativePicture()
     buffer.clear()
     availableOutputs.addLast(buffer)
     lock.notifyAll()
@@ -190,9 +233,10 @@ class SoftHdrDecoder(
       try {
         synchronized(nativeLock) {
           if (generation != flushGeneration) return@synchronized
-          when (val st = NativeDecoder.nReceive(ctx, out, meta, ptsOut)) {
+          when (val st = NativeDecoder.nReceiveHeld(ctx, meta, ptsOut, handleOut)) {
             NativeDecoder.OK -> {
               decodedFrames++
+              out.nativePicture = handleOut[0]
               keepOut = publishFrame(out, generation)
               return@synchronized
             }
@@ -233,6 +277,7 @@ class SoftHdrDecoder(
         notifyOutputAvailable()
       }
       if (!keepOut) {
+        out.releaseNativePicture()
         synchronized(lock) {
           out.clear()
           availableOutputs.addLast(out)
@@ -256,6 +301,8 @@ class SoftHdrDecoder(
   private fun publishFrame(out: HdrFrame, generation: Int): Boolean {
     val timeUs = ptsOut[0]
     out.init(timeUs, outputMode, null)
+    out.width = meta[NativeDecoder.META_WIDTH]
+    out.height = meta[NativeDecoder.META_HEIGHT]
     val hints = colorHints
     out.bitDepth = meta[NativeDecoder.META_BIT_DEPTH]
     out.transfer = when (meta[NativeDecoder.META_TRANSFER]) {

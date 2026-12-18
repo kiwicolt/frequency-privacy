@@ -39,6 +39,7 @@ import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.ui.PlayerView
 import app.hdrtube.R
 import app.hdrtube.decoder.DecoderConfig
+import app.hdrtube.decoder.DecoderHelper
 import app.hdrtube.decoder.HdrVideoRenderer
 import app.hdrtube.net.Http
 import app.hdrtube.player.Selection
@@ -151,9 +152,12 @@ class PlayerActivity : ComponentActivity() {
       sdrView.visibility = View.VISIBLE
     }
 
+    val threads = prefs.threads.takeIf { it > 0 } ?: Runtime.getRuntime().availableProcessors()
     val config = DecoderConfig(
-      threads = prefs.threads.takeIf { it > 0 } ?: Runtime.getRuntime().availableProcessors(),
+      threads = threads,
+      av1MaxFrameDelay = threads.coerceIn(1, 8),
       av1FilmGrain = prefs.filmGrain,
+      helperPath = if (prefs.use64BitDecoder) DecoderHelper.pathIfUseful(this) else null,
     )
     val renderers = object : DefaultRenderersFactory(this) {
       override fun buildVideoRenderers(
@@ -268,6 +272,7 @@ class PlayerActivity : ComponentActivity() {
     val sb = StringBuilder()
     sb.append("Video: ").append(f?.let { "${it.width}x${it.height} ${it.codecs} ${it.frameRate.toInt()}fps ${it.bitrate / 1000}kbps" } ?: "-").append('\n')
     sb.append("Decoder: ").append(hdrRenderer?.decoderName ?: "hardware (MediaCodec)").append('\n')
+    hdrRenderer?.helperError?.let { sb.append("64-bit process failed: ").append(it).append('\n') }
     if (c != null) {
       sb.append(String.format(Locale.US, "Rendered %d, dropped %d (max run %d), skipped %d\n",
         c.renderedOutputBufferCount, c.droppedBufferCount, c.maxConsecutiveDroppedBufferCount, c.skippedOutputBufferCount))

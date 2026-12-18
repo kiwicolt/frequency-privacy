@@ -46,11 +46,26 @@ object NativeDecoder {
     }
   }
 
-  @JvmStatic external fun nOpen(codec: Int, threads: Int, maxFrameDelay: Int, filmGrain: Boolean): Long
+  @JvmStatic external fun nOpen(
+    codec: Int, threads: Int, maxFrameDelay: Int, filmGrain: Boolean, skipFilters: Int,
+    helperPath: String?,
+  ): Long
+  /** Decoder version in use, e.g. "1.5.5 (64-bit process)" for the helper. */
+  @JvmStatic external fun nBackendVersion(ctx: Long): String
+  /** True if decoding runs in the helper process. */
+  @JvmStatic external fun nIsRemote(ctx: Long): Boolean
   @JvmStatic external fun nOpenError(): String
   @JvmStatic external fun nSend(ctx: Long, data: ByteBuffer, offset: Int, size: Int, pts: Long): Int
   @JvmStatic external fun nDrain(ctx: Long): Int
   @JvmStatic external fun nReceive(ctx: Long, out: VideoDecoderOutputBuffer, meta: IntArray, pts: LongArray): Int
+  /** Zero-copy receive: on OK, handle[0] is a picture handle (see nUploadHeld / nReleaseHeld). */
+  @JvmStatic external fun nReceiveHeld(ctx: Long, meta: IntArray, pts: LongArray, handle: LongArray): Int
+  /** Uploads a held picture into three pre-allocated R16UI textures. GL thread only. */
+  @JvmStatic external fun nUploadHeld(handle: Long, texY: Int, texU: Int, texV: Int)
+  /** Copies a held picture into packed 16-bit planes (Y, U, V) in a direct buffer. */
+  @JvmStatic external fun nCopyHeld(handle: Long, out: ByteBuffer, yStride: Int, uvStride: Int): Boolean
+  /** Frees a held picture; any thread, also after nClose. */
+  @JvmStatic external fun nReleaseHeld(handle: Long)
   @JvmStatic external fun nFlush(ctx: Long)
   @JvmStatic external fun nClose(ctx: Long)
   @JvmStatic external fun nLastError(ctx: Long): String

@@ -19,6 +19,7 @@ import android.view.SurfaceView
 import androidx.media3.decoder.VideoDecoderOutputBuffer
 import androidx.media3.exoplayer.video.VideoDecoderOutputBufferRenderer
 import app.hdrtube.decoder.HdrFrame
+import app.hdrtube.decoder.NativeDecoder
 import app.hdrtube.decoder.HdrStaticInfo
 import app.hdrtube.decoder.Transfer
 import java.nio.ByteBuffer
@@ -64,7 +65,8 @@ class HdrVideoView @JvmOverloads constructor(
       post { applyFrameRate() }
     }
 
-  private val renderThread = HandlerThread("HdrTube:GL").apply { start() }
+  // URGENT_DISPLAY: presenting a frame on time must win over decoding the next ones.
+  private val renderThread = HandlerThread("HdrTube:GL", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
   private val handler = Handler(renderThread.looper)
   private val pending = AtomicReference<VideoDecoderOutputBuffer?>(null)
   private var gl: GlState? = null
@@ -278,29 +280,39 @@ class HdrVideoView @JvmOverloads constructor(
       if (haveFrame) drawQuad() else clear()
     }
 
+    /** Binds texture [i] on unit i, (re)allocating it as R16UI w x h if the size changed. */
+    private fun ensureTexture(i: Int, w: Int, h: Int) {
+      GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + i)
+      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures[i])
+      if (texSizes[i][0] != w || texSizes[i][1] != h) {
+        GLES30.glTexImage2D(
+          GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R16UI, w, h, 0,
+          GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, null,
+        )
+        texSizes[i][0] = w
+        texSizes[i][1] = h
+      }
+    }
+
     fun draw(buffer: VideoDecoderOutputBuffer) {
-      val planes = buffer.yuvPlanes ?: return
-      val strides = buffer.yuvStrides ?: return
       val t0 = System.nanoTime()
       frameW = buffer.width
       frameH = buffer.height
       val heights = intArrayOf(frameH, (frameH + 1) / 2, (frameH + 1) / 2)
-      for (i in 0..2) {
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + i)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures[i])
-        val texW = strides[i] / 2
-        val texH = heights[i]
-        planes[i].position(0)
-        if (texSizes[i][0] != texW || texSizes[i][1] != texH) {
-          GLES30.glTexImage2D(
-            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R16UI, texW, texH, 0,
-            GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, planes[i],
-          )
-          texSizes[i][0] = texW
-          texSizes[i][1] = texH
-        } else {
+      val handle = (buffer as? HdrFrame)?.nativePicture ?: 0L
+      if (handle != 0L) {
+        // Zero-copy: upload straight from the decoder's picture memory.
+        val widths = intArrayOf(frameW, (frameW + 1) / 2, (frameW + 1) / 2)
+        for (i in 0..2) ensureTexture(i, widths[i], heights[i])
+        NativeDecoder.nUploadHeld(handle, textures[0], textures[1], textures[2])
+      } else {
+        val planes = buffer.yuvPlanes ?: return
+        val strides = buffer.yuvStrides ?: return
+        for (i in 0..2) {
+          ensureTexture(i, strides[i] / 2, heights[i])
+          planes[i].position(0)
           GLES30.glTexSubImage2D(
-            GLES30.GL_TEXTURE_2D, 0, 0, 0, texW, texH,
+            GLES30.GL_TEXTURE_2D, 0, 0, 0, strides[i] / 2, heights[i],
             GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, planes[i],
           )
         }

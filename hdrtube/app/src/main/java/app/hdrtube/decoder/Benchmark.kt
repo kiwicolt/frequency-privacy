@@ -45,7 +45,7 @@ object Benchmark {
   }
 
   private fun decode(codec: Int, frames: List<ByteBuffer>, threads: Int): Double {
-    val ctx = NativeDecoder.nOpen(codec, threads, 0, true)
+    val ctx = NativeDecoder.nOpen(codec, threads, threads, true, 0, null)
     if (ctx == 0L) return 0.0
     val out = HdrFrame { }
     val meta = IntArray(NativeDecoder.META_COUNT)

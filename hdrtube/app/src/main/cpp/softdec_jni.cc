@@ -1,11 +1,15 @@
 // JNI bridge between app.hdrtube.decoder.NativeDecoder and softdec.
 //
-// Decoded pictures are copied into the VideoDecoderOutputBuffer's direct
-// ByteBuffer as three planes of 16-bit little-endian samples holding 10-bit
-// values (8-bit streams are widened, 12-bit narrowed), so the GL renderer only
-// ever deals with one layout.
+// Playback path (zero-copy): nReceiveHeld() keeps the decoder's picture alive
+// and returns a handle; the GL thread uploads straight from the decoder's
+// memory with nUploadHeld() and the handle is freed with nReleaseHeld(). 10-bit
+// pictures (all YouTube HDR) are uploaded as-is; 8- and 12-bit ones are first
+// converted to 16-bit samples holding 10-bit values, so the shader sees one
+// layout. nReceive() (copy into a VideoDecoderOutputBuffer) remains for tests.
+#include <GLES3/gl3.h>
 #include <android/log.h>
 #include <jni.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <mutex>
@@ -38,6 +42,48 @@ enum {
   META_HAS_CLL, META_MAX_CLL, META_MAX_FALL,
   META_COUNT
 };
+
+void fill_meta(JNIEnv* env, jintArray meta_array, const SdPicture& pic) {
+  jint m[META_COUNT] = {0};
+  m[META_WIDTH] = pic.width;
+  m[META_HEIGHT] = pic.height;
+  m[META_BIT_DEPTH] = pic.bit_depth;
+  m[META_PRIMARIES] = pic.primaries;
+  m[META_TRANSFER] = pic.transfer;
+  m[META_MATRIX] = pic.matrix;
+  m[META_FULL_RANGE] = pic.full_range;
+  m[META_HAS_MDCV] = pic.hdr.has_mdcv;
+  m[META_MDCV_RX] = pic.hdr.primaries[0][0];
+  m[META_MDCV_RY] = pic.hdr.primaries[0][1];
+  m[META_MDCV_GX] = pic.hdr.primaries[1][0];
+  m[META_MDCV_GY] = pic.hdr.primaries[1][1];
+  m[META_MDCV_BX] = pic.hdr.primaries[2][0];
+  m[META_MDCV_BY] = pic.hdr.primaries[2][1];
+  m[META_MDCV_WX] = pic.hdr.white_point[0];
+  m[META_MDCV_WY] = pic.hdr.white_point[1];
+  m[META_MDCV_MAX_LUM] = pic.hdr.max_luminance;
+  m[META_MDCV_MIN_LUM] = pic.hdr.min_luminance;
+  m[META_HAS_CLL] = pic.hdr.has_cll;
+  m[META_MAX_CLL] = pic.hdr.max_cll;
+  m[META_MAX_FALL] = pic.hdr.max_fall;
+  env->SetIntArrayRegion(meta_array, 0, META_COUNT, m);
+}
+
+// A decoded picture kept alive for the renderer.
+struct Held {
+  SdPicture* pic = nullptr;    // detached decoder picture (owns the samples)
+  uint16_t* owned = nullptr;   // converted samples when the input isn't 10-bit
+  const void* planes[3] = {};
+  int row_len[3] = {};         // in samples
+  int width = 0, height = 0;
+};
+
+void free_held(Held* held) {
+  if (!held) return;
+  sd_free_detached(held->pic);
+  free(held->owned);
+  delete held;
+}
 
 inline SdDecoder* ctx(jlong h) { return reinterpret_cast<SdDecoder*>(h); }
 
@@ -74,10 +120,13 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
 }
 
 JNIEXPORT jlong JNICALL Java_app_hdrtube_decoder_NativeDecoder_nOpen(
-    JNIEnv*, jclass, jint codec, jint threads, jint max_frame_delay, jboolean film_grain) {
-  SdOptions o = {threads, max_frame_delay, film_grain ? 1 : 0};
+    JNIEnv* env, jclass, jint codec, jint threads, jint max_frame_delay, jboolean film_grain,
+    jint skip_filters, jstring helper_path) {
+  const char* helper = helper_path ? env->GetStringUTFChars(helper_path, nullptr) : nullptr;
+  SdOptions o = {threads, max_frame_delay, film_grain ? 1 : 0, skip_filters, helper};
   char err[256] = {0};
   SdDecoder* d = sd_open(codec, &o, err, sizeof(err));
+  if (helper) env->ReleaseStringUTFChars(helper_path, helper);
   if (!d) {
     std::lock_guard<std::mutex> lock(g_error_mutex);
     snprintf(g_open_error, sizeof(g_open_error), "%s", err);
@@ -139,33 +188,112 @@ JNIEXPORT jint JNICALL Java_app_hdrtube_decoder_NativeDecoder_nReceive(
   copy_plane(u, uv_stride, pic.planes[1], pic.strides[1], cw, ch, pic.bit_depth);
   copy_plane(v, uv_stride, pic.planes[2], pic.strides[2], cw, ch, pic.bit_depth);
 
-  jint m[META_COUNT] = {0};
-  m[META_WIDTH] = w;
-  m[META_HEIGHT] = h2;
-  m[META_BIT_DEPTH] = pic.bit_depth;
-  m[META_PRIMARIES] = pic.primaries;
-  m[META_TRANSFER] = pic.transfer;
-  m[META_MATRIX] = pic.matrix;
-  m[META_FULL_RANGE] = pic.full_range;
-  m[META_HAS_MDCV] = pic.hdr.has_mdcv;
-  m[META_MDCV_RX] = pic.hdr.primaries[0][0];
-  m[META_MDCV_RY] = pic.hdr.primaries[0][1];
-  m[META_MDCV_GX] = pic.hdr.primaries[1][0];
-  m[META_MDCV_GY] = pic.hdr.primaries[1][1];
-  m[META_MDCV_BX] = pic.hdr.primaries[2][0];
-  m[META_MDCV_BY] = pic.hdr.primaries[2][1];
-  m[META_MDCV_WX] = pic.hdr.white_point[0];
-  m[META_MDCV_WY] = pic.hdr.white_point[1];
-  m[META_MDCV_MAX_LUM] = pic.hdr.max_luminance;
-  m[META_MDCV_MIN_LUM] = pic.hdr.min_luminance;
-  m[META_HAS_CLL] = pic.hdr.has_cll;
-  m[META_MAX_CLL] = pic.hdr.max_cll;
-  m[META_MAX_FALL] = pic.hdr.max_fall;
-  env->SetIntArrayRegion(meta_array, 0, META_COUNT, m);
+  fill_meta(env, meta_array, pic);
   jlong pts = pic.pts;
   env->SetLongArrayRegion(pts_out, 0, 1, &pts);
   sd_release_picture(d, &pic);
   return SD_OK;
+}
+
+// Like nReceive, but keeps the picture instead of copying it. On SD_OK,
+// handle_out[0] holds a handle for nUploadHeld/nCopyHeld/nReleaseHeld.
+JNIEXPORT jint JNICALL Java_app_hdrtube_decoder_NativeDecoder_nReceiveHeld(
+    JNIEnv* env, jclass, jlong h, jintArray meta_array, jlongArray pts_out, jlongArray handle_out) {
+  SdDecoder* d = ctx(h);
+  SdPicture pic;
+  int r = sd_receive(d, &pic);
+  if (r != SD_OK) return r;
+  if (!pic.chroma_420) {
+    sd_release_picture(d, &pic);
+    return -2;
+  }
+  auto* held = new Held();
+  held->width = pic.width;
+  held->height = pic.height;
+  const int cw = (pic.width + 1) / 2, ch = (pic.height + 1) / 2;
+  if (pic.bit_depth == 10 && (pic.strides[0] & 1) == 0 && (pic.strides[1] & 1) == 0 &&
+      pic.strides[1] == pic.strides[2]) {
+    for (int i = 0; i < 3; i++) {
+      held->planes[i] = pic.planes[i];
+      held->row_len[i] = (int)(pic.strides[i] / 2);
+    }
+    fill_meta(env, meta_array, pic);
+    jlong pts = pic.pts;
+    env->SetLongArrayRegion(pts_out, 0, 1, &pts);
+    held->pic = sd_detach_picture(d, &pic);
+    if (!held->pic) {
+      sd_release_picture(d, &pic);
+      delete held;
+      return SD_ERROR;
+    }
+  } else {
+    const int ys = (pic.width + 31) & ~31, cs = (cw + 31) & ~31;
+    held->owned = static_cast<uint16_t*>(malloc(((size_t)ys * pic.height + (size_t)cs * ch * 2) * 2));
+    if (!held->owned) {
+      sd_release_picture(d, &pic);
+      delete held;
+      return SD_ERROR;
+    }
+    uint16_t* y = held->owned;
+    uint16_t* u = y + (size_t)ys * pic.height;
+    uint16_t* v = u + (size_t)cs * ch;
+    copy_plane(reinterpret_cast<uint8_t*>(y), ys * 2, pic.planes[0], pic.strides[0], pic.width, pic.height, pic.bit_depth);
+    copy_plane(reinterpret_cast<uint8_t*>(u), cs * 2, pic.planes[1], pic.strides[1], cw, ch, pic.bit_depth);
+    copy_plane(reinterpret_cast<uint8_t*>(v), cs * 2, pic.planes[2], pic.strides[2], cw, ch, pic.bit_depth);
+    held->planes[0] = y; held->planes[1] = u; held->planes[2] = v;
+    held->row_len[0] = ys; held->row_len[1] = cs; held->row_len[2] = cs;
+    fill_meta(env, meta_array, pic);
+    jlong pts = pic.pts;
+    env->SetLongArrayRegion(pts_out, 0, 1, &pts);
+    sd_release_picture(d, &pic);
+  }
+  jlong handle = reinterpret_cast<jlong>(held);
+  env->SetLongArrayRegion(handle_out, 0, 1, &handle);
+  return SD_OK;
+}
+
+// Uploads a held picture into three R16UI textures that are already
+// allocated at (w, h), (cw, ch), (cw, ch). Must run on the GL thread.
+JNIEXPORT void JNICALL Java_app_hdrtube_decoder_NativeDecoder_nUploadHeld(
+    JNIEnv*, jclass, jlong handle, jint tex_y, jint tex_u, jint tex_v) {
+  auto* held = reinterpret_cast<Held*>(handle);
+  if (!held) return;
+  const GLuint tex[3] = {(GLuint)tex_y, (GLuint)tex_u, (GLuint)tex_v};
+  const int cw = (held->width + 1) / 2, ch = (held->height + 1) / 2;
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+  for (int i = 0; i < 3; i++) {
+    glActiveTexture(GL_TEXTURE0 + i);
+    glBindTexture(GL_TEXTURE_2D, tex[i]);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, held->row_len[i]);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, i ? cw : held->width, i ? ch : held->height,
+                    GL_RED_INTEGER, GL_UNSIGNED_SHORT, held->planes[i]);
+  }
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+}
+
+// Copies a held picture into packed planes (stride in bytes) in a direct
+// buffer: Y, then U, then V. For tests and diagnostics.
+JNIEXPORT jboolean JNICALL Java_app_hdrtube_decoder_NativeDecoder_nCopyHeld(
+    JNIEnv* env, jclass, jlong handle, jobject buffer, jint y_stride, jint uv_stride) {
+  auto* held = reinterpret_cast<Held*>(handle);
+  auto* dst = static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer));
+  if (!held || !dst) return JNI_FALSE;
+  const int cw = (held->width + 1) / 2, ch = (held->height + 1) / 2;
+  const size_t need = (size_t)y_stride * held->height + (size_t)uv_stride * ch * 2;
+  if ((size_t)env->GetDirectBufferCapacity(buffer) < need) return JNI_FALSE;
+  uint8_t* out[3] = {dst, dst + (size_t)y_stride * held->height,
+                     dst + (size_t)y_stride * held->height + (size_t)uv_stride * ch};
+  for (int i = 0; i < 3; i++) {
+    const int w = i ? cw : held->width, hh = i ? ch : held->height, ds = i ? uv_stride : y_stride;
+    const auto* src = static_cast<const uint16_t*>(held->planes[i]);
+    for (int y = 0; y < hh; y++) memcpy(out[i] + (size_t)y * ds, src + (size_t)y * held->row_len[i], (size_t)w * 2);
+  }
+  return JNI_TRUE;
+}
+
+// Frees a held picture. Safe from any thread and after nClose.
+JNIEXPORT void JNICALL Java_app_hdrtube_decoder_NativeDecoder_nReleaseHeld(JNIEnv*, jclass, jlong handle) {
+  free_held(reinterpret_cast<Held*>(handle));
 }
 
 JNIEXPORT void JNICALL Java_app_hdrtube_decoder_NativeDecoder_nFlush(JNIEnv*, jclass, jlong h) {
@@ -179,6 +307,15 @@ JNIEXPORT void JNICALL Java_app_hdrtube_decoder_NativeDecoder_nClose(JNIEnv*, jc
 JNIEXPORT jstring JNICALL Java_app_hdrtube_decoder_NativeDecoder_nLastError(JNIEnv* env, jclass,
                                                                            jlong h) {
   return env->NewStringUTF(sd_last_error(ctx(h)));
+}
+
+JNIEXPORT jstring JNICALL Java_app_hdrtube_decoder_NativeDecoder_nBackendVersion(JNIEnv* env, jclass,
+                                                                                jlong h) {
+  return env->NewStringUTF(sd_backend_version(ctx(h)));
+}
+
+JNIEXPORT jboolean JNICALL Java_app_hdrtube_decoder_NativeDecoder_nIsRemote(JNIEnv*, jclass, jlong h) {
+  return sd_is_remote(ctx(h)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL Java_app_hdrtube_decoder_NativeDecoder_nVersion(JNIEnv* env, jclass,

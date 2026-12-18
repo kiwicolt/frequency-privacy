@@ -9,6 +9,7 @@ import app.hdrtube.decoder.NativeDecoder
 import app.hdrtube.decoder.SoftHdrDecoder
 import app.hdrtube.decoder.Transfer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
@@ -55,6 +56,8 @@ class SoftHdrDecoderHostTest {
 
   private fun frameMd5(o: VideoDecoderOutputBuffer): String {
     val out = java.io.ByteArrayOutputStream()
+    // Playback frames keep the decoder's own picture (zero-copy); copy it out to hash it.
+    assertTrue((o as HdrFrame).copyToYuvPlanes())
     val planes = o.yuvPlanes!!
     val strides = o.yuvStrides!!
     for (p in 0..2) {
@@ -122,9 +125,14 @@ class SoftHdrDecoderHostTest {
   }
 
   private fun newDecoder(c: Case, threads: Int) = SoftHdrDecoder(
-    c.codec, DecoderConfig(threads = threads), 1 shl 20,
+    c.codec, DecoderConfig(threads = threads, helperPath = System.getProperty("hdrtube.helper")), 1 shl 20,
     ColorHints(Transfer.PQ, bt2020 = true, fullRange = false, hdrInfo = null),
-  ).also { it.outputMode = C.VIDEO_OUTPUT_MODE_YUV }
+  ).also {
+    it.outputMode = C.VIDEO_OUTPUT_MODE_YUV
+    // With a helper configured, decoding must really happen in it (no silent fallback).
+    assertEquals(it.helperError, System.getProperty("hdrtube.helper") != null, it.isRemote)
+    println("decoder: ${it.name}")
+  }
 
   private fun checkAll(c: Case, outs: List<Pair<Long, String>>, firstFrame: Int) {
     val expected = (firstFrame until c.frames.size).map { it * frameDurUs to c.refMd5[it] }

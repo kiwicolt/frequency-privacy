@@ -1,6 +1,6 @@
 // Throughput benchmark: decodes an IVF clip from memory through softdec,
 // repeating it until at least `seconds` have passed, and prints frames/s.
-//   softdec_bench <av1|vp9> clip.ivf [threads=4] [seconds=10] [framedelay=0] [copy=0] [skip_filters=0]
+//   softdec_bench <av1|vp9> clip.ivf [threads=4] [seconds=10] [framedelay=0] [copy=0] [skip_filters=0] [helper]
 // copy=1 also copies every picture once (what the JNI layer does per frame).
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +31,7 @@ int main(int argc, char** argv) {
   int framedelay = argc > 5 ? atoi(argv[5]) : 0;
   int copy = argc > 6 ? atoi(argv[6]) : 0;
   int skip = argc > 7 ? atoi(argv[7]) : 0;
+  const char* helper = argc > 8 ? argv[8] : NULL;
 
   FILE* in = fopen(argv[2], "rb");
   if (!in) { perror(argv[2]); return 1; }
@@ -52,7 +53,7 @@ int main(int argc, char** argv) {
   long frames = 0; int runs = 0;
   double t0 = now(), c0 = cpu();
   while (now() - t0 < seconds) {
-    SdOptions opt = {threads, framedelay, 1, skip};
+    SdOptions opt = {threads, framedelay, 1, skip, helper};
     char err[256];
     SdDecoder* d = sd_open(codec, &opt, err, sizeof err);
     if (!d) { fprintf(stderr, "open: %s\n", err); return 1; }
@@ -75,7 +76,7 @@ int main(int argc, char** argv) {
     runs++;
   }
   double el = now() - t0, cel = cpu() - c0;
-  printf("%s %s threads=%d delay=%d copy=%d skip=%d: %.1f fps, %.2f ms CPU/frame (%ld frames, %d runs, %.1fs)\n",
-         argv[1], sd_version(codec), threads, framedelay, copy, skip, frames / el, cel * 1000 / frames, frames, runs, el);
+  printf("%s %s%s threads=%d delay=%d copy=%d skip=%d: %.1f fps, %.2f ms CPU/frame (%ld frames, %d runs, %.1fs)\n",
+         argv[1], sd_version(codec), helper ? " via helper" : "", threads, framedelay, copy, skip, frames / el, cel * 1000 / frames, frames, runs, el);
   return 0;
 }

@@ -13,8 +13,15 @@
 #include <libavutil/mastering_display_metadata.h>
 #include <libavutil/pixdesc.h>
 
+#ifndef SD_NO_REMOTE
+#include "sdremote.h"
+#else
+typedef struct SdRemote SdRemote;
+#endif
+
 struct SdDecoder {
   int codec;
+  SdRemote* remote;  // non-NULL: decoding happens in the helper process
   int draining;
   char error[256];
 
@@ -37,7 +44,22 @@ static void set_error(SdDecoder* d, const char* fmt, ...) {
   va_end(ap);
 }
 
-const char* sd_last_error(SdDecoder* d) { return d ? d->error : "no decoder"; }
+const char* sd_last_error(SdDecoder* d) {
+  if (!d) return "no decoder";
+#ifndef SD_NO_REMOTE
+  if (d->remote) return sdr_last_error(d->remote);
+#endif
+  return d->error;
+}
+
+const char* sd_backend_version(SdDecoder* d) {
+#ifndef SD_NO_REMOTE
+  if (d && d->remote) return sdr_version(d->remote);
+#endif
+  return sd_version(d ? d->codec : SD_CODEC_AV1);
+}
+
+int sd_is_remote(SdDecoder* d) { return d && d->remote != NULL; }
 
 const char* sd_version(int codec) {
   if (codec == SD_CODEC_AV1) return dav1d_version();
@@ -274,8 +296,18 @@ SdDecoder* sd_open(int codec, const SdOptions* options, char* err, size_t err_le
   SdDecoder* d = (SdDecoder*)calloc(1, sizeof(SdDecoder));
   if (!d) return NULL;
   d->codec = codec;
-  SdOptions defaults = {0, 0, 1};
+  SdOptions defaults = {0, 0, 1, 0, NULL};
   if (!options) options = &defaults;
+#ifndef SD_NO_REMOTE
+  if (options->helper_path) {
+    d->remote = sdr_open(options->helper_path, codec, options, err, err_len);
+    if (!d->remote) {
+      free(d);
+      return NULL;
+    }
+    return d;
+  }
+#endif
   int r = SD_ERROR;
   if (codec == SD_CODEC_AV1) r = dav1d_open_impl(d, options);
   else if (codec == SD_CODEC_VP9) r = ffvp9_open_impl(d, options);
@@ -290,12 +322,18 @@ SdDecoder* sd_open(int codec, const SdOptions* options, char* err, size_t err_le
 
 int sd_send(SdDecoder* d, const uint8_t* data, size_t size, int64_t pts) {
   if (d->draining) return SD_ERROR;
+#ifndef SD_NO_REMOTE
+  if (d->remote) return sdr_send(d->remote, data, size, pts);
+#endif
   return d->codec == SD_CODEC_AV1 ? dav1d_send_impl(d, data, size, pts)
                                   : ffvp9_send_impl(d, data, size, pts);
 }
 
 int sd_drain(SdDecoder* d) {
   d->draining = 1;
+#ifndef SD_NO_REMOTE
+  if (d->remote) return sdr_drain(d->remote);
+#endif
   if (d->codec == SD_CODEC_VP9) {
     // The pending packet must go in before the flush packet.
     while (d->has_pending_pkt) {
@@ -309,6 +347,9 @@ int sd_drain(SdDecoder* d) {
 }
 
 int sd_receive(SdDecoder* d, SdPicture* out) {
+#ifndef SD_NO_REMOTE
+  if (d->remote) return sdr_receive(d->remote, out);
+#endif
   if (d->codec == SD_CODEC_AV1) return dav1d_receive_impl(d, out);
   if (d->draining && d->has_pending_pkt) {
     int r = ffvp9_resend_pending(d);
@@ -320,13 +361,70 @@ int sd_receive(SdDecoder* d, SdPicture* out) {
 
 void sd_release_picture(SdDecoder* d, SdPicture* pic) {
   if (!pic || !pic->opaque) return;
+#ifndef SD_NO_REMOTE
+  if (d->remote) {
+    sdr_release_ref(pic->opaque);
+    pic->opaque = NULL;
+    return;
+  }
+#endif
   if (d->codec == SD_CODEC_AV1) dav1d_picture_unref((Dav1dPicture*)pic->opaque);
   else av_frame_unref((AVFrame*)pic->opaque);
   pic->opaque = NULL;
 }
 
+typedef struct SdDetached {
+  SdPicture pic;  // first member: SdPicture* <-> SdDetached*
+  int codec;
+  Dav1dPicture dav1d;
+  AVFrame* av;
+} SdDetached;
+
+SdPicture* sd_detach_picture(SdDecoder* d, SdPicture* pic) {
+  if (!pic || !pic->opaque) return NULL;
+  SdDetached* h = calloc(1, sizeof(*h));
+  if (!h) return NULL;
+  h->pic = *pic;
+  h->codec = d->codec;
+  if (d->remote) {
+    h->codec = 0;  // remote: opaque is an SdRemoteRef, moved as is
+  } else if (d->codec == SD_CODEC_AV1) {
+    h->dav1d = *(Dav1dPicture*)pic->opaque;  // takes over the reference
+    memset(pic->opaque, 0, sizeof(Dav1dPicture));
+    h->pic.opaque = &h->dav1d;
+  } else {
+    h->av = av_frame_alloc();
+    if (!h->av) {
+      free(h);
+      return NULL;
+    }
+    av_frame_move_ref(h->av, (AVFrame*)pic->opaque);
+    h->pic.opaque = h->av;
+  }
+  pic->opaque = NULL;
+  return &h->pic;
+}
+
+void sd_free_detached(SdPicture* detached) {
+  if (!detached) return;
+  SdDetached* h = (SdDetached*)detached;
+#ifndef SD_NO_REMOTE
+  if (h->codec == 0) sdr_release_ref(h->pic.opaque);
+  else
+#endif
+  if (h->codec == SD_CODEC_AV1) dav1d_picture_unref(&h->dav1d);
+  else av_frame_free(&h->av);
+  free(h);
+}
+
 void sd_flush(SdDecoder* d) {
   d->draining = 0;
+#ifndef SD_NO_REMOTE
+  if (d->remote) {
+    sdr_flush(d->remote);
+    return;
+  }
+#endif
   if (d->codec == SD_CODEC_AV1) {
     if (d->pending.ref) dav1d_data_unref(&d->pending);
     memset(&d->pending, 0, sizeof(d->pending));
@@ -340,6 +438,9 @@ void sd_flush(SdDecoder* d) {
 
 void sd_close(SdDecoder* d) {
   if (!d) return;
+#ifndef SD_NO_REMOTE
+  if (d->remote) sdr_close(d->remote);
+#endif
   if (d->dav1d) {
     if (d->pending.ref) dav1d_data_unref(&d->pending);
     dav1d_close(&d->dav1d);
