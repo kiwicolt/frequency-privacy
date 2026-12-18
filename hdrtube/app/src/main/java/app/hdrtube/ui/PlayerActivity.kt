@@ -79,6 +79,8 @@ class PlayerActivity : ComponentActivity() {
   private var droppedFrames = 0L
   private var droppedAtLastCheck = 0L
   private var renderedAtLastCheck = 0L
+  /** Don't judge the window that contains start-up or a resolution switch: both drop frames briefly. */
+  private var skipWatchdogWindow = true
   private var maxAllowedHeight = Int.MAX_VALUE
   private val ui = Handler(Looper.getMainLooper())
 
@@ -237,7 +239,8 @@ class PlayerActivity : ComponentActivity() {
         val dRendered = rendered - renderedAtLastCheck
         val dDropped = droppedFrames - droppedAtLastCheck
         val total = dRendered + dDropped
-        if (total > 60 && dDropped * 100 / total > 12) downgrade(sel.video)
+        if (skipWatchdogWindow) skipWatchdogWindow = false
+        else if (total > 60 && dDropped * 100 / total > 12) downgrade(sel.video)
         renderedAtLastCheck = rendered
         droppedAtLastCheck = droppedFrames
       }
@@ -250,6 +253,7 @@ class PlayerActivity : ComponentActivity() {
     val current = p.videoFormat?.height ?: return
     val lower = reps.filter { it.height < current }.maxByOrNull { it.height } ?: return
     maxAllowedHeight = lower.height
+    skipWatchdogWindow = true
     p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
       .setMaxVideoSize(Int.MAX_VALUE, lower.height)
       .build()
