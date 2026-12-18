@@ -56,7 +56,16 @@ class AccountActivity : ComponentActivity() {
     }
   }
 
+  private var showAdvanced = false
+
   private fun renderSetup() {
+    if (!showAdvanced) {
+      text("Sign-in isn't available in this build of HDRTube yet. Everything else works " +
+        "without an account; it will be enabled in a later update.")
+      button("Back") { finish() }.requestFocus()
+      button("Advanced: use my own Google Cloud client") { showAdvanced = true; render() }
+      return
+    }
     text("Sign-in uses your own free Google Cloud OAuth client, so it goes through the official " +
       "YouTube API. One-time setup (about 10 minutes, easiest on a computer or phone):\n\n" +
       "1. Go to console.cloud.google.com and create a project.\n" +
