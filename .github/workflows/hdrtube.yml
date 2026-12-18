@@ -20,6 +20,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle
       # The runner image ships the Android SDK; install the exact NDK/CMake/platform
       # the project pins with its own sdkmanager.
       - name: Install NDK, CMake and native build tools

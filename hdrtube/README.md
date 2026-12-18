@@ -33,6 +33,34 @@ The realistic target is **1080p HDR** at up to 60 fps. The default cap is
 - If too many frames drop (over 12% in a 5 s window), the player steps down a
   resolution automatically (turn this off in Settings).
 
+### Signing in (Subscriptions, Liked videos, playlists)
+
+Sign-in uses the official YouTube Data API with **your own** free Google Cloud
+OAuth client, read-only. One-time setup, easiest on a computer:
+
+1. Go to <https://console.cloud.google.com>, create a project.
+2. *APIs & Services → Library* → enable **YouTube Data API v3**.
+3. *Google Auth Platform* (OAuth consent screen) → *External*; fill in an
+   app name and your email. Under *Audience*, press **Publish app**. Apps
+   left in "Testing" have their sign-ins expire after 7 days. Google will
+   show an "unverified app" warning when you sign in; choose *Advanced →
+   continue*, since it's your own app.
+4. *Clients → Create client* → type **TVs and Limited Input devices**.
+   Copy the client ID and secret.
+5. In HDRTube: **Sign in** → paste both (on the Shield, the Google TV app on
+   your phone has a keyboard you can paste into) → **Sign in with Google**.
+   Go to google.com/device on your phone and enter the code shown on the TV.
+
+Once signed in, the top row gains **Subscriptions** (newest uploads from the
+channels you follow; Shorts and not-yet-started premieres are hidden),
+**Liked** and **Playlists**, and the app opens on Subscriptions.
+
+What the official API can't give you: YouTube's personalised Home
+recommendations, Watch Later and watch history. Quota is 10,000 units a day;
+a Subscriptions refresh costs about (number of subscriptions / 50) + 4, so a
+few hundred refreshes a day. Tokens are stored in the app's private storage;
+*Account → Sign out* revokes them.
+
 ### Settings
 
 | Setting | Default | Notes |

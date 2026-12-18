@@ -26,6 +26,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.hdrtube.R
+import app.hdrtube.account.YouTubeAccount
+import app.hdrtube.account.YouTubeApi
 import app.hdrtube.util.ImageLoader
 import app.hdrtube.util.Prefs
 import app.hdrtube.yt.ListPage
@@ -46,6 +48,10 @@ class MainActivity : ComponentActivity() {
   private lateinit var status: TextView
   private lateinit var progress: ProgressBar
   private lateinit var grid: RecyclerView
+  private lateinit var shortcuts: LinearLayout
+  private lateinit var account: YouTubeAccount
+  private val api by lazy { YouTubeApi(account) }
+  private var shownSignedIn: Boolean? = null
   private val adapter = VideoAdapter { openVideo(it.id) }
 
   private var loader: (suspend (Page?) -> ListPage)? = null
@@ -57,6 +63,7 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     prefs = Prefs(this)
+    account = YouTubeAccount(this)
 
     val root = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
@@ -99,15 +106,9 @@ class MainActivity : ComponentActivity() {
     root.addView(top)
 
     // Shortcuts row
-    val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-    row.addView(button("HDR showcase") { showList("HDR showcase") { YouTube.search("HDR 4K 60fps", true, it) } })
-    row.addView(button("Open URL / ID") { promptUrl() })
-    for (k in runCatching { YouTube.kiosks() }.getOrDefault(emptyList())) {
-      row.addView(button(k.title) { showList(k.title) { p -> YouTube.kiosk(k.id, p) } })
-    }
-    row.addView(button("Settings") { startActivity(Intent(this, SettingsActivity::class.java)) })
-    row.addView(button("Diagnostics") { startActivity(Intent(this, DiagnosticsActivity::class.java)) })
-    root.addView(HorizontalScrollView(this).apply { addView(row); isHorizontalScrollBarEnabled = false })
+    shortcuts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    buildShortcuts()
+    root.addView(HorizontalScrollView(this).apply { addView(shortcuts); isHorizontalScrollBarEnabled = false })
 
     val statusRow = FrameLayout(this)
     status = TextView(this).apply { setTextColor(0xCCFFFFFF.toInt()); textSize = 16f; setPadding(0, dp(8), 0, dp(8)) }
@@ -132,7 +133,67 @@ class MainActivity : ComponentActivity() {
     setContentView(root)
 
     intent?.data?.toString()?.let { YouTube.parseVideoId(it) }?.let { openVideo(it) }
-    showList("HDR showcase") { YouTube.search("HDR 4K 60fps", true, it) }
+    if (account.isSignedIn) showSubscriptions() else showHdrShowcase()
+  }
+
+  override fun onResume() {
+    super.onResume()
+    // Coming back from the Account screen after signing in or out.
+    if (shownSignedIn != null && shownSignedIn != account.isSignedIn) {
+      buildShortcuts()
+      if (account.isSignedIn) showSubscriptions() else showHdrShowcase()
+    }
+  }
+
+  private fun buildShortcuts() {
+    val signedIn = account.isSignedIn
+    shownSignedIn = signedIn
+    shortcuts.removeAllViews()
+    if (signedIn) {
+      shortcuts.addView(button("Subscriptions") { showSubscriptions() })
+      shortcuts.addView(button("Liked") { showList("Liked videos") { p -> api.liked(p) } })
+      shortcuts.addView(button("Playlists") { pickPlaylist() })
+    }
+    shortcuts.addView(button("HDR showcase") { showHdrShowcase() })
+    shortcuts.addView(button("Open URL / ID") { promptUrl() })
+    for (k in runCatching { YouTube.kiosks() }.getOrDefault(emptyList())) {
+      shortcuts.addView(button(k.title) { showList(k.title) { p -> YouTube.kiosk(k.id, p) } })
+    }
+    shortcuts.addView(button(if (signedIn) "Account" else "Sign in") {
+      startActivity(Intent(this, AccountActivity::class.java))
+    })
+    shortcuts.addView(button("Settings") { startActivity(Intent(this, SettingsActivity::class.java)) })
+    shortcuts.addView(button("Diagnostics") { startActivity(Intent(this, DiagnosticsActivity::class.java)) })
+  }
+
+  private fun showHdrShowcase() = showList("HDR showcase") { YouTube.search("HDR 4K 60fps", true, it) }
+
+  private fun showSubscriptions() {
+    status.text = "Subscriptions  ·  checking your channels for new uploads…"
+    showList("Subscriptions") { p -> api.subscriptionFeed(p) }
+  }
+
+  private fun pickPlaylist() {
+    progress.visibility = View.VISIBLE
+    lifecycleScope.launch {
+      val result = withContext(Dispatchers.IO) { runCatching { api.playlists() } }
+      progress.visibility = View.GONE
+      val lists = result.getOrElse {
+        status.text = "Playlists  ·  error: ${it.message ?: it.javaClass.simpleName}"
+        return@launch
+      }
+      if (lists.isEmpty()) {
+        Toast.makeText(this@MainActivity, "You have no playlists.", Toast.LENGTH_SHORT).show()
+        return@launch
+      }
+      AlertDialog.Builder(this@MainActivity)
+        .setTitle("Your playlists")
+        .setItems(lists.map { "${it.title}  (${it.count})" }.toTypedArray()) { _, i ->
+          val pl = lists[i]
+          showList(pl.title) { p -> api.playlistVideos(pl.id, p) }
+        }
+        .show()
+    }
   }
 
   private fun button(label: String, onClick: () -> Unit) = Button(this).apply {
@@ -172,7 +233,7 @@ class MainActivity : ComponentActivity() {
     nextPage = null
     adapter.items.clear()
     adapter.notifyDataSetChanged()
-    status.text = title
+    if (!status.text.startsWith(title)) status.text = title
     load(null, title)
   }
 
