@@ -258,11 +258,17 @@ class PlayerActivity : ComponentActivity() {
       .setMaxVideoSize(Int.MAX_VALUE, lower.height)
       .build()
     toast("CPU can't keep up at ${current}p; dropping to ${lower.height}p")
+    android.util.Log.w("HDRTube", "auto-downgrade ${current}p -> ${lower.height}p: " + buildStats().replace('\n', '|'))
   }
 
+  private var statsLogTick = 0
   private val statsTick = object : Runnable {
     override fun run() {
       if (stats.visibility == View.VISIBLE) stats.text = buildStats()
+      // Same stats in logcat every 5 s (tag HDRTube), for diagnosing over adb.
+      if (++statsLogTick % 10 == 0 && player?.isPlaying == true) {
+        android.util.Log.i("HDRTube", buildStats().replace('\n', '|'))
+      }
       ui.postDelayed(this, 500)
     }
   }
