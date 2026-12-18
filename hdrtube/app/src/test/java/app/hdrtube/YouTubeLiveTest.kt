@@ -17,7 +17,9 @@ import javax.xml.parsers.DocumentBuilderFactory
 class YouTubeLiveTest {
   private fun setup() {
     assumeTrue(System.getProperty("hdrtube.live") == "true")
-    NewPipe.init(NewPipeDownloader())
+    // Same locale mapping as the app; -Dhdrtube.locale=en-NZ reproduces a device in NZ.
+    val l = java.util.Locale.forLanguageTag(System.getProperty("hdrtube.locale") ?: "en-US")
+    NewPipe.init(NewPipeDownloader(), app.hdrtube.App.youTubeLocalization(l), app.hdrtube.App.youTubeCountry(l))
   }
 
   @Test
