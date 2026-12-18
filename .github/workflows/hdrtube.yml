@@ -5,6 +5,9 @@ on:
     paths: ["hdrtube/**", ".github/workflows/hdrtube.yml"]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -38,3 +41,12 @@ jobs:
         with:
           name: hdrtube-apk
           path: hdrtube/app/build/outputs/apk/release/app-release.apk
+      - name: Publish APK to the "hdrtube-latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk HDRTube.apk
+          gh release delete hdrtube-latest --yes --cleanup-tag || true
+          gh release create hdrtube-latest HDRTube.apk --prerelease \
+            --target "$GITHUB_SHA" --title "HDRTube (latest build)" \
+            --notes "Built from ${GITHUB_SHA::7} on ${GITHUB_REF_NAME}. Download HDRTube.apk below and sideload it."
