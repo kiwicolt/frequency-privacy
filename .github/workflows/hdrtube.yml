@@ -17,11 +17,15 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
+      # The runner image ships the Android SDK; install the exact NDK/CMake/platform
+      # the project pins with its own sdkmanager.
       - name: Install NDK, CMake and native build tools
         run: |
-          sdkmanager "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0"
-          sudo apt-get update && sudo apt-get install -y meson ninja-build nasm pkg-config
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          sudo apt-get update -q && sudo apt-get install -y -q meson ninja-build nasm pkg-config
       - uses: actions/cache@v4
         with:
           path: |
