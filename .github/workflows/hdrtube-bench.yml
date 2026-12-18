@@ -30,7 +30,7 @@ jobs:
             hdrtube/native/out
           key: native-${{ hashFiles('hdrtube/native/build_native.sh') }}
       - name: Build native libraries
-        run: ./gradlew --no-daemon :app:buildNativeLibs
+        run: ./gradlew --no-daemon :app:buildNativeLibs || (sleep 60 && ./gradlew --no-daemon :app:buildNativeLibs) || (sleep 180 && ./gradlew --no-daemon :app:buildNativeLibs)
       - name: Build static benchmark executables
         run: |
           TC=$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin

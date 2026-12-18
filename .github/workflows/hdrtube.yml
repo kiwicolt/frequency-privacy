@@ -37,7 +37,7 @@ jobs:
             hdrtube/native/out
           key: native-${{ hashFiles('hdrtube/native/build_native.sh') }}
       - name: Build APK
-        run: ./gradlew --no-daemon assembleRelease
+        run: ./gradlew --no-daemon assembleRelease || (sleep 60 && ./gradlew --no-daemon assembleRelease) || (sleep 180 && ./gradlew --no-daemon assembleRelease)
       - uses: actions/upload-artifact@v4
         with:
           name: hdrtube-apk
