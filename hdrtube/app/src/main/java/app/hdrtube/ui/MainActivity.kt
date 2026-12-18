@@ -108,7 +108,12 @@ class MainActivity : ComponentActivity() {
     // Shortcuts row
     shortcuts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
     buildShortcuts()
-    root.addView(HorizontalScrollView(this).apply { addView(shortcuts); isHorizontalScrollBarEnabled = false })
+    root.addView(HorizontalScrollView(this).apply { 
+      addView(shortcuts)
+      // Show that the row continues past the screen edge.
+      isHorizontalFadingEdgeEnabled = true
+      setFadingEdgeLength(dp(48))
+    })
 
     val statusRow = FrameLayout(this)
     status = TextView(this).apply { setTextColor(0xCCFFFFFF.toInt()); textSize = 16f; setPadding(0, dp(8), 0, dp(8)) }
@@ -149,6 +154,9 @@ class MainActivity : ComponentActivity() {
     val signedIn = account.isSignedIn
     shownSignedIn = signedIn
     shortcuts.removeAllViews()
+    val openAccount = { startActivity(Intent(this, AccountActivity::class.java)) }
+    // Signed out: "Sign in" goes first so it's visible on narrow (phone) screens.
+    if (!signedIn) shortcuts.addView(button("Sign in") { openAccount() })
     if (signedIn) {
       shortcuts.addView(button("Subscriptions") { showSubscriptions() })
       shortcuts.addView(button("Liked") { showList("Liked videos") { p -> api.liked(p) } })
@@ -159,9 +167,7 @@ class MainActivity : ComponentActivity() {
     for (k in runCatching { YouTube.kiosks() }.getOrDefault(emptyList())) {
       shortcuts.addView(button(k.title) { showList(k.title) { p -> YouTube.kiosk(k.id, p) } })
     }
-    shortcuts.addView(button(if (signedIn) "Account" else "Sign in") {
-      startActivity(Intent(this, AccountActivity::class.java))
-    })
+    if (signedIn) shortcuts.addView(button("Account") { openAccount() })
     shortcuts.addView(button("Settings") { startActivity(Intent(this, SettingsActivity::class.java)) })
     shortcuts.addView(button("Diagnostics") { startActivity(Intent(this, DiagnosticsActivity::class.java)) })
   }
