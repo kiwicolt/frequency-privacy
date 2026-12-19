@@ -57,6 +57,18 @@ class HdrVideoView @JvmOverloads constructor(
   )
 
   var outputPreference = OutputPreference.AUTO
+  /**
+   * Show PQ frames as a P010 layer composed by the display hardware instead of
+   * rendering them with the GPU (see hwpresent.cc). Set before [configureFor].
+   */
+  var preferDirect = false
+  /** True while frames go straight to the display hardware. */
+  @Volatile var directActive = false
+    private set
+  @Volatile private var direct = false
+  private var presenter = 0L
+  private var surfaceW = 0
+  private var surfaceH = 0
   /** Set by the activity from Display.getHdrCapabilities(). */
   var displaySupportsHdr10 = true
   /** Content frame rate, used for Surface.setFrameRate (refresh-rate matching). */
@@ -89,6 +101,11 @@ class HdrVideoView @JvmOverloads constructor(
     }
     holder.setFormat(if (useHdr) PixelFormat.RGBA_1010102 else PixelFormat.RGBA_8888)
     requestedHdr = useHdr
+    val probe = if (preferDirect && useHdr && NativeDecoder.isAvailable) {
+      runCatching { NativeDecoder.nHwProbe(1920, 1080) }.getOrDefault(0)
+    } else 0
+    direct = probe and 3 == 3
+    if (preferDirect && useHdr) Log.i(TAG, "direct display path: probe=$probe, using=${direct}")
   }
 
   @Volatile private var requestedHdr = true
@@ -111,6 +128,8 @@ class HdrVideoView @JvmOverloads constructor(
   private fun applyBufferSize() {
     val vw = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
     val vh = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+    // The direct path scales in the display hardware; keep the surface view-sized.
+    if (direct) { holder.setSizeFromLayout(); return }
     if (contentW <= 0 || contentH <= 0 || vw <= 0 || vh <= 0) return
     // Largest scale-down that still holds the whole video at full resolution.
     val s = minOf(vw.toFloat() / contentW, vh.toFloat() / contentH)
@@ -140,11 +159,99 @@ class HdrVideoView @JvmOverloads constructor(
     val s = holder.surface
     surface = s
     applyFrameRate()
-    handler.post { gl?.release(); gl = GlState.create(s, requestedHdr).also { updateStatus(it, null) } }
+    surfaceW = holder.surfaceFrame.width()
+    surfaceH = holder.surfaceFrame.height()
+    handler.post {
+      gl?.release()
+      gl = null
+      destroyPresenter()
+      if (direct) {
+        presenter = runCatching { NativeDecoder.nHwCreate(s) }.getOrDefault(0L)
+        if (presenter != 0L) {
+          if (contentFrameRate > 0f) NativeDecoder.nHwSetFrameRate(presenter, contentFrameRate)
+          directActive = true
+          updateDirectStatus(null)
+          return@post
+        }
+        Log.w(TAG, "direct display path unavailable, using GL")
+        direct = false
+      }
+      gl = GlState.create(s, requestedHdr).also { updateStatus(it, null) }
+    }
   }
 
   override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+    surfaceW = width
+    surfaceH = height
     handler.post { gl?.setViewSize(width, height); gl?.redraw() }
+  }
+
+  /** Render thread only. */
+  private fun destroyPresenter() {
+    if (presenter != 0L) {
+      NativeDecoder.nHwDestroy(presenter)
+      presenter = 0L
+    }
+    directActive = false
+  }
+
+  /** Render thread only: switches to the GL path (unsupported frame, or the direct path failed). */
+  private fun ensureGl(): GlState? {
+    gl?.let { return it }
+    if (presenter != 0L) NativeDecoder.nHwHide(presenter)
+    directActive = false
+    val s = surface ?: return null
+    return GlState.create(s, requestedHdr).also { gl = it; updateStatus(it, null) }
+  }
+
+  private var directFrames = 0L
+  private var directUploadMs = 0f
+  private var directTransfer: Transfer? = null
+  private var directInfo: HdrStaticInfo? = null
+  private var directDropped = 0L
+  private val mdArray = FloatArray(12)
+
+  /** Render thread only. Returns false if the frame must go through GL instead. */
+  private fun presentDirect(frame: HdrFrame): Boolean {
+    val p = presenter
+    if (p == 0L || frame.nativePicture == 0L || frame.transfer != Transfer.PQ) return false
+    val info = frame.hdrInfo
+    val md = info?.let {
+      mdArray[0] = it.redX; mdArray[1] = it.redY; mdArray[2] = it.greenX; mdArray[3] = it.greenY
+      mdArray[4] = it.blueX; mdArray[5] = it.blueY; mdArray[6] = it.whiteX; mdArray[7] = it.whiteY
+      mdArray[8] = it.maxLuminance; mdArray[9] = it.minLuminance; mdArray[10] = it.maxCll; mdArray[11] = it.maxFall
+      mdArray
+    }
+    val dataspace = if (frame.fullRange) DATASPACE_BT2020_PQ_FULL else DATASPACE_BT2020_PQ_LIMITED
+    val t0 = System.nanoTime()
+    val r = NativeDecoder.nHwPresent(p, frame.nativePicture, maxOf(1, surfaceW), maxOf(1, surfaceH), dataspace, md)
+    if (r < 0) {
+      Log.w(TAG, "direct display path failed ($r), switching to GL")
+      direct = false
+      destroyPresenter()
+      return false
+    }
+    if (r == NativeDecoder.HW_DROPPED) directDropped++ else directFrames++
+    directUploadMs = (System.nanoTime() - t0) / 1e6f
+    directTransfer = frame.transfer
+    directInfo = info
+    if (directFrames == 1L) Log.i(TAG, "direct display path active: " + NativeDecoder.nHwInfo(p))
+    return true
+  }
+
+  private fun updateDirectStatus(error: String?) {
+    status = Status(
+      hdrSurface = true,
+      eglPq = true,
+      eglMetadata = true,
+      surfaceFormat = "P010 layer / BT2020_PQ (display hardware)",
+      renderedFrames = directFrames,
+      droppedBeforeRender = droppedBeforeRender + directDropped,
+      lastUploadMs = directUploadMs,
+      transfer = directTransfer,
+      hdrInfo = directInfo,
+      error = error,
+    )
   }
 
   override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -154,6 +261,7 @@ class HdrVideoView @JvmOverloads constructor(
     handler.post {
       gl?.release()
       gl = null
+      destroyPresenter()
       done.countDown()
     }
     done.await(2, java.util.concurrent.TimeUnit.SECONDS)
@@ -164,6 +272,7 @@ class HdrVideoView @JvmOverloads constructor(
     handler.post {
       gl?.release()
       gl = null
+      destroyPresenter()
       renderThread.quitSafely()
     }
   }
@@ -171,6 +280,8 @@ class HdrVideoView @JvmOverloads constructor(
   private fun applyFrameRate() {
     val s = surface ?: return
     if (Build.VERSION.SDK_INT >= 30 && contentFrameRate > 0f && s.isValid) {
+      val fps = contentFrameRate
+      handler.post { if (presenter != 0L) NativeDecoder.nHwSetFrameRate(presenter, fps) }
       try {
         s.setFrameRate(contentFrameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
       } catch (t: Throwable) {
@@ -193,7 +304,23 @@ class HdrVideoView @JvmOverloads constructor(
 
   private fun drawPending() {
     val buffer = pending.getAndSet(null) ?: return
-    val state = gl
+    if (presenter != 0L && buffer is HdrFrame) {
+      try {
+        val t0 = System.nanoTime()
+        if (presentDirect(buffer)) {
+          val ms = (System.nanoTime() - t0) / 1e6f
+          drawMsSum += ms; drawCount++; if (ms > drawMsMax) drawMsMax = ms
+          updateDirectStatus(null)
+          buffer.release()
+          return
+        }
+      } catch (t: Throwable) {
+        Log.e(TAG, "direct present failed", t)
+        direct = false
+        destroyPresenter()
+      }
+    }
+    val state = gl ?: ensureGl()
     if (state == null) {
       buffer.release()
       return
@@ -562,6 +689,9 @@ class HdrVideoView @JvmOverloads constructor(
 
   companion object {
     private const val TAG = "HdrVideoView"
+    // ADATASPACE: STANDARD_BT2020 | TRANSFER_ST2084 | RANGE_LIMITED / RANGE_FULL.
+    private const val DATASPACE_BT2020_PQ_LIMITED = 298188800
+    private const val DATASPACE_BT2020_PQ_FULL = 163971072
     private const val EGL_OPENGL_ES3_BIT = 0x40
     private const val EGL_COLOR_COMPONENT_TYPE_EXT = 0x3339
     private const val EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT = 0x333B

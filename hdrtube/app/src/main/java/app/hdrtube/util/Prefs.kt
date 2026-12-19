@@ -45,6 +45,11 @@ class Prefs(context: Context) {
     get() = sp.getBoolean("filmGrain", true)
     set(v) = sp.edit().putBoolean("filmGrain", v).apply()
 
+  /** Show HDR frames through the display hardware (P010 layer) rather than the GPU. */
+  var directDisplay: Boolean
+    get() = sp.getBoolean("directDisplay", false)
+    set(v) = sp.edit().putBoolean("directDisplay", v).apply()
+
   var autoDowngrade: Boolean
     get() = sp.getBoolean("autoDowngrade", true)
     set(v) = sp.edit().putBoolean("autoDowngrade", v).apply()

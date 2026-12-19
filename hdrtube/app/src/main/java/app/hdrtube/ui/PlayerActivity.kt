@@ -103,6 +103,8 @@ class PlayerActivity : ComponentActivity() {
     message = findViewById(R.id.message)
     stats.visibility = if (prefs.showStats) View.VISIBLE else View.GONE
     hdrView.outputPreference = prefs.output
+    // "direct" extra (adb testing) overrides the setting.
+    hdrView.preferDirect = if (intent.hasExtra("direct")) intent.getBooleanExtra("direct", false) else prefs.directDisplay
     hdrView.displaySupportsHdr10 = displaySupportsHdr10()
 
     val id = intent.getStringExtra(EXTRA_ID)

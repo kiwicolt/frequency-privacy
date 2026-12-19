@@ -66,6 +66,19 @@ object NativeDecoder {
   @JvmStatic external fun nCopyHeld(handle: Long, out: ByteBuffer, yStride: Int, uvStride: Int): Boolean
   /** Frees a held picture; any thread, also after nClose. */
   @JvmStatic external fun nReleaseHeld(handle: Long)
+
+  // Direct presentation to the display hardware (P010 layer, see hwpresent.cc).
+  const val HW_OK = 0
+  const val HW_DROPPED = 1
+  /** Bit 0: Android 10+ APIs present; bit 1: P010 display buffers supported. */
+  @JvmStatic external fun nHwProbe(width: Int, height: Int): Int
+  @JvmStatic external fun nHwCreate(surface: android.view.Surface): Long
+  @JvmStatic external fun nHwSetFrameRate(presenter: Long, fps: Float)
+  /** Converts a held picture to P010 and shows it. HW_OK, HW_DROPPED (no free buffer) or < 0. */
+  @JvmStatic external fun nHwPresent(presenter: Long, handle: Long, viewW: Int, viewH: Int, dataspace: Int, metadata: FloatArray?): Int
+  @JvmStatic external fun nHwHide(presenter: Long)
+  @JvmStatic external fun nHwInfo(presenter: Long): String
+  @JvmStatic external fun nHwDestroy(presenter: Long)
   @JvmStatic external fun nFlush(ctx: Long)
   @JvmStatic external fun nClose(ctx: Long)
   @JvmStatic external fun nLastError(ctx: Long): String

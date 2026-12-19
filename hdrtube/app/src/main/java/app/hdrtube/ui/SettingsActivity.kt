@@ -54,6 +54,10 @@ class SettingsActivity : ComponentActivity() {
       val v = HdrVideoView.OutputPreference.values()
       prefs.output = v[(prefs.output.ordinal + 1) % v.size]
     }
+    row("HDR display path", if (prefs.directDisplay) "Display hardware" else "GPU",
+      "Display hardware hands 10-bit frames straight to the TV output, leaving more memory bandwidth for decoding. Falls back to the GPU automatically if the device can't.") {
+      prefs.directDisplay = !prefs.directDisplay
+    }
     row("Decoder threads", if (prefs.threads == 0) "Auto ($cores)" else "${prefs.threads}", "") {
       prefs.threads = (prefs.threads + 1) % (cores + 3)
     }

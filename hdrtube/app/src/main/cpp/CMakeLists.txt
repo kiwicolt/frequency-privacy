@@ -10,7 +10,7 @@ if(NOT EXISTS "${NATIVE_PREFIX}/lib/libdav1d.a")
   message(FATAL_ERROR "Missing ${NATIVE_PREFIX}; run native/build_native.sh ${ANDROID_ABI}")
 endif()
 
-add_library(softdec SHARED softdec.c sdremote.c softdec_jni.cc)
+add_library(softdec SHARED softdec.c sdremote.c softdec_jni.cc hwpresent.cc)
 target_include_directories(softdec PRIVATE "${NATIVE_PREFIX}/include")
 target_compile_options(softdec PRIVATE -O3 -Wall)
 if(ANDROID_ABI STREQUAL "armeabi-v7a")
@@ -24,4 +24,4 @@ target_link_libraries(softdec PRIVATE
   "${NATIVE_PREFIX}/lib/libavcodec.a"
   "${NATIVE_PREFIX}/lib/libavutil.a"
   "${NATIVE_PREFIX}/lib/libdav1d.a"
-  log m GLESv3)
+  log m GLESv3 android dl)
