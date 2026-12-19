@@ -191,9 +191,12 @@ class PlayerActivity : ComponentActivity() {
         }
       }
     }
-    // Software decoding is bursty; a deeper buffer rides out network hiccups.
+    // Keep 45 s buffered and top it up continuously (min == max). With a gap
+    // between the two, the player downloads a minute of video in one burst,
+    // and that burst competes with the software decoder for the CPU: on a
+    // Shield TV, a refill during a heavy scene was enough to drop frames.
     val loadControl = DefaultLoadControl.Builder()
-      .setBufferDurationsMs(30_000, 90_000, 2_000, 4_000)
+      .setBufferDurationsMs(45_000, 45_000, 2_000, 4_000)
       .build()
     val bandwidth = DefaultBandwidthMeter.Builder(this)
       .setInitialBitrateEstimate(40_000_000)
@@ -240,7 +243,7 @@ class PlayerActivity : ComponentActivity() {
   // Elastic pacing. In a heavy scene the software decoder can run a few per
   // cent under real time. Dropping frames doesn't help (each one is decoded
   // anyway) and changing resolution causes a visible hitch, so instead the
-  // playback clock slows by 3-6% (audio is time-stretched, pitch unchanged)
+  // playback clock slows by 3-9% (audio is time-stretched, pitch unchanged)
   // until the decoder is ahead again. Every frame is shown, at full resolution.
   private var paceLevel = 0
   private var paceChangedAt = 0L
@@ -462,4 +465,4 @@ class PlayerActivity : ComponentActivity() {
   }
 }
 
-private val PACES = floatArrayOf(1f, 0.97f, 0.94f)
+private val PACES = floatArrayOf(1f, 0.97f, 0.94f, 0.91f)
