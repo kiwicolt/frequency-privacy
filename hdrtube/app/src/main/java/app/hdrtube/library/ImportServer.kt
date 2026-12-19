@@ -26,7 +26,8 @@ class ImportServer(
   private val page: String,
   private val onImport: (ImportBatch) -> String,
 ) {
-  val code: String = (1..4).map { ALPHABET[random.nextInt(ALPHABET.length)] }.joinToString("")
+  /** Same for the whole app run, so a page already open on a phone keeps working. */
+  val code: String get() = sessionCode
   private var socket: ServerSocket? = null
 
   val port get() = socket?.localPort ?: 0
@@ -135,6 +136,7 @@ class ImportServer(
     private const val MAX_BODY = 48L shl 20
     private const val ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
     private val random = SecureRandom()
+    private val sessionCode: String by lazy { (1..4).map { ALPHABET[random.nextInt(ALPHABET.length)] }.joinToString("") }
 
     /** The TV's address on the home network (Wi-Fi or Ethernet). */
     fun lanAddress(): InetAddress? = runCatching {

@@ -80,11 +80,20 @@ class LibraryActivity : ComponentActivity() {
     col.addView(buttons)
 
     setContentView(ScrollView(this).apply { addView(col) })
+    // No screensaver while someone is getting files ready on their phone.
+    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     refreshCounts()
+    startServer()
   }
 
   override fun onStart() {
     super.onStart()
+    refreshCounts()
+  }
+
+  // The server lives as long as this screen, not just while it's in front:
+  // a screensaver or a notification must not cut off a phone mid-upload.
+  private fun startServer() {
     val page = assets.open("import.html").use { it.readBytes().toString(Charsets.UTF_8) }
     val s = ImportServer(page) { batch ->
       runOnUiThread { result.text = "Receiving from your phone…" }
@@ -104,10 +113,10 @@ class LibraryActivity : ComponentActivity() {
     }
   }
 
-  override fun onStop() {
+  override fun onDestroy() {
     server?.stop()
     server = null
-    super.onStop()
+    super.onDestroy()
   }
 
   private fun refreshCounts() {

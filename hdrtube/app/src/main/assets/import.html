@@ -113,9 +113,16 @@ $("send").onclick = async () => {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ files, links }),
     });
+    if (resp.status === 404) {
+      result.textContent = "The TV's address has changed. Scan the code on the TV again.";
+      return;
+    }
     result.textContent = (await resp.json()).message;
   } catch (e) {
-    result.textContent = "Something went wrong: " + e.message;
+    result.textContent = e instanceof TypeError
+      ? "Couldn't reach the TV. Make sure HDRTube's My subscriptions screen is still open on the TV and " +
+        "this phone is on the same Wi-Fi, then tap Send again."
+      : "Something went wrong: " + e.message;
   } finally {
     btn.disabled = false;
   }
