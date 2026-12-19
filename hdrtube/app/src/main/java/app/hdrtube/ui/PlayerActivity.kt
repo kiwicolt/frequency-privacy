@@ -283,7 +283,7 @@ class PlayerActivity : ComponentActivity() {
 
   private fun maybeUpgrade(reps: List<AdaptiveFormat>, cpuFrac: Double) {
     val p = player ?: return
-    if (maxAllowedHeight == Int.MAX_VALUE || calmWindows < 2) return
+    if (maxAllowedHeight == Int.MAX_VALUE || calmWindows < 4) return
     val now = android.os.SystemClock.elapsedRealtime()
     if (now - lastDowngradeAt < upgradeBackoffMs) return
     val current = reps.filter { it.height <= maxAllowedHeight }.maxByOrNull { it.height } ?: return
@@ -292,7 +292,7 @@ class PlayerActivity : ComponentActivity() {
     // decoding scales with pixels.
     val ratio = (next.width.toDouble() * next.height) / (current.width.toDouble() * current.height)
     val predicted = 0.10 + ratio * (cpuFrac - 0.10).coerceAtLeast(0.0)
-    if (predicted > 0.85) return
+    if (predicted > 0.70) return
     val top = reps.maxOf { it.height }
     maxAllowedHeight = if (next.height >= top) Int.MAX_VALUE else next.height
     lastUpgradeAt = now
