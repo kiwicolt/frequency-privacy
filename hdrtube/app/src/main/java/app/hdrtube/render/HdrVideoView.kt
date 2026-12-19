@@ -416,7 +416,12 @@ class HdrVideoView @JvmOverloads constructor(
         }
         val hdr = wantHdr && hasPq && hasColorspace
         val config = chooseConfig(display, hdr)
-          ?: if (hdr) return create(surface, false) else return null
+          ?: if (hdr) {
+            return create(surface, false)?.let {
+              GlState(it.display, it.context, it.eglSurface, false, hasPq, hasSmpte, hasCta, it.formatName,
+                "No 10-bit EGL config; tone-mapping to SDR")
+            }
+          } else return null
         val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
         val context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
         val surfAttribs = if (hdr) {
@@ -468,7 +473,26 @@ class HdrVideoView @JvmOverloads constructor(
           EGL14.eglGetConfigAttrib(display, c, EGL14.EGL_ALPHA_SIZE, v, 0)
           if (r == bits[0] && v[0] == bits[3]) return c
         }
-        return null
+        if (!hdr) return null
+        // Some drivers (Tegra) don't match the exact request: take any 10-bit
+        // window config, and log what exists so a failure is diagnosable.
+        val all = arrayOfNulls<EGLConfig>(256)
+        val count = IntArray(1)
+        if (!EGL14.eglGetConfigs(display, all, 0, all.size, count, 0)) return null
+        fun attr(c: EGLConfig, a: Int): Int { val v = IntArray(1); EGL14.eglGetConfigAttrib(display, c, a, v, 0); return v[0] }
+        val seen = LinkedHashSet<String>()
+        var best: EGLConfig? = null
+        for (i in 0 until count[0]) {
+          val c = all[i] ?: continue
+          val r = attr(c, EGL14.EGL_RED_SIZE); val g = attr(c, EGL14.EGL_GREEN_SIZE)
+          val b = attr(c, EGL14.EGL_BLUE_SIZE); val a = attr(c, EGL14.EGL_ALPHA_SIZE)
+          val window = attr(c, EGL14.EGL_SURFACE_TYPE) and EGL14.EGL_WINDOW_BIT != 0
+          val es3 = attr(c, EGL14.EGL_RENDERABLE_TYPE) and EGL_OPENGL_ES3_BIT != 0
+          seen += "R${r}G${g}B${b}A${a}${if (window) "w" else ""}${if (es3) "3" else ""}"
+          if (best == null && r == 10 && g == 10 && b == 10 && window && es3) best = c
+        }
+        Log.i(TAG, "EGL configs: ${seen.joinToString()}; 10-bit window config ${if (best != null) "found" else "NOT found"}")
+        return best
       }
     }
   }

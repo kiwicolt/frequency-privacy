@@ -26,7 +26,12 @@ data class DecoderConfig(
    */
   val helperPath: String? = null,
   val inputBuffers: Int = 8,
-  val outputBuffers: Int = 6,
+  /**
+   * Decoded frames that can wait for display. Must comfortably exceed the
+   * frame pipeline depth: with 6, dav1d (4 frames in flight) was starved on a
+   * Shield TV, leaving half the CPU idle while frames were dropped.
+   */
+  val outputBuffers: Int = 16,
 )
 
 /** Colour description from the container / manifest, used when the bitstream has none. */
