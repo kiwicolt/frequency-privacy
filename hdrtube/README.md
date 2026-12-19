@@ -1,136 +1,136 @@
-# HDRTube: YouTube HDR on the NVIDIA Shield TV (2019)
+# HDRTube: YouTube in HDR on the NVIDIA Shield TV (2019)
 
-The Shield 2019 (Tegra X1+) has no hardware decoder for the codecs YouTube
-uses for HDR (VP9 Profile 2 and AV1 10-bit), so the official app shows it SDR
-only. HDRTube fetches the HDR streams itself, decodes them **on the CPU**
-(dav1d for AV1, FFmpeg's ffvp9 for VP9), and draws the 10-bit frames to a
-BT.2020 PQ (HDR10) surface with OpenGL ES 3.
+The 2019 Shield TV and Shield TV Pro can't play YouTube in HDR. The official
+YouTube app only ever shows them the standard (SDR) version of a video.
+HDRTube is a free, sideloaded app that plays YouTube HDR videos on the Shield
+in real HDR10, up to **1080p at 60 frames per second**.
 
-The realistic target is **1080p HDR** at up to 60 fps. The default cap is
-1080p; you can raise it in Settings and try 1440p if the benchmark allows.
+**Download:** <https://github.com/kiwicolt/frequency-privacy/releases/download/hdrtube-latest/HDRTube.apk>
 
-## Install (sideload)
+## Why the official app can't do HDR
 
-1. On the Shield: Settings → Device Preferences → About → click *Build* 7
-   times to enable developer options, then turn on *Network debugging* (or
-   *USB debugging*).
-2. Also set Settings → Device Preferences → Display & Sound → Advanced
-   display settings → **Match content dynamic range** to *On*. This lets the
-   Shield switch the HDMI output to HDR10 when the app asks for it.
-3. From a computer: `adb connect <shield-ip>` then
-   `adb install -r app-release.apk`.
-   Or put the APK somewhere reachable by URL and use the *Downloader* app.
-4. HDRTube appears in the apps row.
+YouTube sends HDR video in two formats: **VP9 Profile 2** and **AV1**, both
+10-bit. The Shield's video chip (the Tegra X1+) can decode VP9, but only the
+8-bit kind, and it can't decode AV1 at all. With no chip to decode the HDR
+streams, the YouTube app asks for the SDR version instead.
+
+## How HDRTube does it
+
+1. **It fetches the HDR streams itself.** HDRTube asks YouTube for a video's
+   list of formats and picks the HDR ones, the same streams YouTube sends to
+   devices that do support HDR.
+2. **It decodes the video on the processor rather than the video chip.** The
+   Shield has four ARM Cortex-A57 cores. HDRTube runs FFmpeg's VP9 decoder
+   (and dav1d for AV1) spread across all four. The Shield runs a 32-bit
+   version of Android, which would make the decoder slower, so HDRTube starts
+   the decoder as a separate 64-bit program.
+3. **It sped up the slowest part of the decoder.** Profiling on a Shield
+   showed the decoder spent most of its time waiting for memory in one step
+   (motion compensation for 10-bit video). HDRTube's build of FFmpeg loads
+   that data ahead of time, which made decoding about 18% faster with
+   exactly the same output. A test clip went from 85 to 100 frames a second;
+   60 is needed.
+4. **It hands the frames to the display as HDR10.** Each frame is converted
+   to 10-bit colour by the graphics chip and passed straight to the Shield's
+   display hardware, tagged as HDR10 (BT.2020 colour, PQ brightness) with the
+   video's HDR metadata. The Shield then switches the TV into HDR mode, just
+   as it does for Netflix or Plex.
+5. **It copes with demanding scenes.** If the processor falls slightly
+   behind, playback slows by up to 9% for a few seconds (the sound is
+   adjusted so the pitch doesn't change) rather than skipping frames. If it
+   falls well behind, the resolution drops one step and goes back up later.
+
+## Limitations
+
+- **1080p is the maximum.** Software decoding is hard work: in demanding
+  scenes at 1080p60 the four cores are about three-quarters busy. 1440p is nearly twice the
+  work and 4K is four times, which no Shield can do in software. If
+  1080p60 can't keep up (rare), the app drops to 720p.
+- **HDR10 only.** HLG videos are converted to HDR10. YouTube doesn't use
+  Dolby Vision, so there's nothing to miss there.
+- **Tested on the Shield TV Pro 2019** with a 4K HDR TV. The standard 2019
+  Shield has the same processor and should behave the same. Older Shields
+  (2015 and 2017) have a slower version of the processor, so 1080p60 may not
+  keep up and the app will drop to 720p more often.
+- **It works the processor hard.** All four cores are busy during HDR
+  playback, so the Shield uses more power than with the official app.
+- **It's a player, not a full YouTube replacement.** There are no comments
+  or personalised recommendations.
+- **YouTube changes things often.** If videos stop loading, an update is
+  usually needed: download the APK again.
+- This app isn't made or endorsed by Google, YouTube or NVIDIA.
+
+## Installing on the Shield
+
+1. On the Shield, go to **Settings → Device Preferences → Display & Sound →
+   Advanced display settings** and turn **Match content dynamic range** on.
+   This lets the Shield switch your TV into HDR when a video needs it.
+2. Install the **Downloader** app (by AFTVnews) from the Play Store.
+3. In Downloader, enter the download link above. When it asks, allow
+   Downloader to install apps, then install HDRTube.
+4. HDRTube appears in your apps row.
+
+To update, download and install the APK again. Your settings and
+subscriptions are kept.
 
 ## Using it
 
-- **Search** (tick *HDR only* to add YouTube's HDR filter), the **HDR
-  showcase** row, trending kiosks, or **Open URL** for a pasted YouTube link.
-- In the player: D-pad / media keys work as usual. **Menu, Info, Red or Y**
-  toggles a stats overlay showing codec, resolution, decoder, threads,
-  dropped frames, buffer, and whether output is *HDR10 (PQ surface)* or
-  *SDR tone-mapped*.
-- If too many frames drop (over 12% in a 5 s window), the player steps down a
-  resolution automatically (turn this off in Settings).
+- **Search**: tick *HDR only* to show only HDR videos. There's also an **HDR
+  showcase** row and YouTube's trending lists. **Open URL / ID** plays a link.
+- **Hold OK on a video** (or press Menu) to see more from that channel or to
+  subscribe to it.
+- **In the player**: the remote works as you'd expect. **Menu** or **Info**
+  shows a stats panel with the resolution, codec, dropped frames and whether
+  the output is HDR10.
 
-### Signing in (Subscriptions, Liked videos, playlists)
+### Your subscriptions and playlists
 
-For users, signing in is: **Sign in → Sign in with Google**, then enter the
-code shown on screen at google.com/device on a phone. Access is read-only,
-through the official YouTube Data API.
+You don't need to sign in to Google. Open **Add subscriptions** (or **My
+subscriptions**). The TV shows a QR code and a web address. Open it on your
+phone or computer (on the same Wi-Fi) and either:
 
-That works out of the box when the build carries the app's own OAuth client,
-which the publisher sets up once (users never see this):
+- upload your **Google Takeout** export. The page explains how to get it;
+  choose only *subscriptions* and *playlists*. Your **Watch later** list comes
+  along too; or
+- upload a **NewPipe** or **FreeTube** subscriptions export; or
+- paste channel links or @handles, and public playlist links.
 
-1. At <https://console.cloud.google.com>, create a project and enable
-   **YouTube Data API v3** (*APIs & Services → Library*).
-2. *Google Auth Platform* → *Branding*: app name, support email, and links to
-   a home page and privacy policy. *Audience*: **External**, then **Publish
-   app** (apps left in "Testing" log users out after 7 days and only allow
-   listed test users).
-3. *Data access*: add the scope `.../auth/youtube.readonly`.
-4. *Clients → Create client* → **TVs and Limited Input devices**.
-5. In the GitHub repository: *Settings → Secrets and variables → Actions*, add
-   `HDRTUBE_OAUTH_CLIENT_ID` and `HDRTUBE_OAUTH_CLIENT_SECRET`. The next CI
-   build includes them. (For local builds, put the same two names in
-   `~/.gradle/gradle.properties`.)
+Everything is stored on the TV. **Subscriptions** then shows the newest
+uploads from your channels (Shorts are left out), and **Playlists** shows your
+imported playlists. You can remove channels and playlists from the same
+screen.
 
-Until Google verifies the app (*Verification centre*; `youtube.readonly` is a
-"sensitive" scope, so expect a privacy-policy review and a short demo video),
-users see an "unverified app" warning (*Advanced → Go to HDRTube*) and sign-ins
-are capped at 100 users. The 10,000-unit daily API quota is shared by all
-users; a Subscriptions refresh costs about (subscriptions / 50) + 4 units, and
-a quota increase can be requested in the console.
+Liked videos and watch history can't be imported this way.
 
-Builds without a built-in client fall back to asking for a client ID and
-secret on the Sign in screen.
+#### Optional: Google sign-in
 
-Once signed in, the top row gains **Subscriptions** (newest uploads from the
-channels you follow; Shorts and not-yet-started premieres are hidden),
-**Liked** and **Playlists**, and the app opens on Subscriptions.
-
-What the official API can't give you: YouTube's personalised Home
-recommendations, Watch Later and watch history. Quota is 10,000 units a day;
-a Subscriptions refresh costs about (number of subscriptions / 50) + 4, so a
-few hundred refreshes a day. Tokens are stored in the app's private storage;
-*Account → Sign out* revokes them.
+The app can also sign in with Google (read-only) to show your live
+subscriptions, liked videos and playlists. This only appears in builds made
+with their own Google API client, and Google allows an unreviewed app only
+100 users, so the public download doesn't include it. See *Building* below if
+you want it for yourself.
 
 ### Settings
 
-| Setting | Default | Notes |
+| Setting | Default | What it does |
 |---|---|---|
-| Max resolution | 1080p | The CPU budget. 1440p is unlikely to hold 60 fps. |
-| Codec preference | VP9 first | ffvp9 is usually faster than dav1d at the same resolution on ARM. Try AV1 if VP9 stutters. |
-| Output | Auto | *HDR* forces a PQ surface, *SDR* tone-maps on the GPU. |
-| Decoder threads | auto (one per core) | |
-| AV1 film grain | on | Off saves CPU on AV1. |
+| Maximum HDR resolution | 1080p | Higher is unlikely to play smoothly. |
+| Codec | Automatic | VP9 on the Shield (it's faster there than AV1). |
+| Video output | Automatic | HDR when the TV supports it, otherwise the HDR video is converted to SDR. |
+| HDR output buffers | 10-bit | How frames are handed to the display. *Half-float* is the older method, if 10-bit misbehaves on your TV. |
+| Decoder threads | Automatic | One per core. |
+| AV1 film grain | On | Turning it off saves a little processor time on AV1 videos. |
+| Auto-lower resolution | On | Drops a step when the processor can't keep up. |
+| Stats overlay | Off | Also toggled in the player with Menu or Info. |
 
-### Diagnostics
-
-*Diagnostics* in the main menu shows what the display reports (HDR types,
-modes, EGL colour-space extensions) and runs a **decode benchmark** on
-bundled 1080p60 10-bit VP9 and AV1 clips. 66 fps or more means 1080p60 should
-play smoothly; 33 fps or more means 1080p30 is fine.
-
-## How it works
-
-```
-YouTube InnerTube (visionOS client, via NewPipeExtractor)
-  → adaptive formats incl. HDR itags (VP9.2 330–337, AV1 694–702)
-  → generated DASH manifest → Media3 ExoPlayer
-  → SoftHdrDecoder (async, frame-threaded) → libsoftdec.so (dav1d / ffvp9)
-  → 16-bit YUV planes → HdrVideoView (GLES3, R16UI textures)
-  → EGL window surface RGBA_1010102 + EGL_GL_COLORSPACE_BT2020_PQ_EXT
-    + SMPTE 2086 / CTA 861.3 metadata → HDMI HDR10
-```
-
-HLG videos are converted to PQ in the shader. When the display cannot do
-HDR, the shader tone-maps to SDR BT.709 instead.
-
-## Caveats
-
-- **Not tested on a real Shield.** The decoders, YouTube extraction, the
-  Media3 pipeline and the shaders were checked off-device (bit-exact decode
-  of real YouTube HDR streams; shader output compared with a reference on
-  Mesa). Performance on the Tegra's four A57 cores, and whether its display
-  composer actually switches HDMI to HDR10 for an EGL PQ surface, could
-  only be checked on the device. The Diagnostics screen and the stats
-  overlay are there to tell you.
-- The Shield runs a 32-bit userspace, so the armeabi-v7a libraries are the
-  ones used. Both decoders have hand-written NEON for 32-bit ARM, but expect
-  1080p60 to be close to the limit.
-- YouTube changes its internals often, and it sometimes asks clients to "sign
-  in to confirm you're not a bot". If videos stop loading, an update to
-  NewPipeExtractor is usually the fix.
-- The signing key in `signing/` is committed on purpose so anyone can build
-  an installable update. It is for personal sideloading only.
-- Licence: GPLv3 (NewPipeExtractor is GPLv3; FFmpeg is built LGPL; dav1d is
-  BSD).
+**Diagnostics** shows what your TV reports about HDR, and runs a decoding
+speed test on two built-in 1080p60 HDR clips. 66 frames a second or more
+means 1080p60 will play smoothly.
 
 ## Building
 
-Requirements: JDK 17, Android SDK with NDK 29.0.14206865 and CMake 3.22.1,
-plus `meson`, `ninja` and `nasm` for the native libraries.
+You need JDK 17 and the Android SDK with NDK 29.0.14206865 and CMake 3.22.1,
+plus `meson`, `ninja` and `nasm`.
 
 ```
 cd hdrtube
@@ -138,10 +138,24 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew assembleRelease        # app/build/outputs/apk/release/app-release.apk
 ```
 
-The first build clones dav1d 1.5.5 and FFmpeg n9.1 into `native/src` and
-cross-compiles them (`native/build_native.sh`). `-Phdrtube.abis=arm64-v8a`
-limits the ABIs. The GitHub Actions workflow `.github/workflows/hdrtube.yml`
-builds the same APK and uploads it as an artifact.
+The first build downloads dav1d 1.5.5 and FFmpeg n9.1 and compiles them for
+Android (`native/build_native.sh`), applying the patches in
+`native/patches/`. The GitHub Actions workflow builds the same APK and
+publishes it to the *hdrtube-latest* release.
 
-Tests: `./gradlew testDebugUnitTest` (Robolectric pipeline test and host
-decoder tests; the live YouTube tests need `-Dhdrtube.live=true`).
+Tests: `./gradlew testDebugUnitTest`. Tests that contact YouTube need
+`-Dhdrtube.live=true`.
+
+**Google sign-in for your own build:** create a Google Cloud project, enable
+the *YouTube Data API v3*, set up the OAuth consent screen with the
+`youtube.readonly` scope, and create an OAuth client of type *TVs and Limited
+Input devices*. Put its ID and secret in `HDRTUBE_OAUTH_CLIENT_ID` and
+`HDRTUBE_OAUTH_CLIENT_SECRET` (GitHub Actions secrets, or
+`~/.gradle/gradle.properties` for local builds). This costs nothing.
+
+The signing key in `signing/` is public on purpose, so anyone's build can
+update anyone else's install.
+
+## Licence
+
+GPLv3. HDRTube uses NewPipeExtractor (GPLv3), FFmpeg (LGPL) and dav1d (BSD).
