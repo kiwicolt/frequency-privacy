@@ -84,6 +84,21 @@ class SoftHdrDecoder(
 
   /** Frames decoded since creation (for the stats overlay). */
   @Volatile var decodedFrames = 0L
+  // Where the decode thread spends time it isn't decoding (diagnostics).
+  @Volatile private var waitNoInputNs = 0L
+  @Volatile private var waitNoOutputNs = 0L
+  @Volatile private var againSleeps = 0L
+  @Volatile private var aheadSum = 0L
+  @Volatile private var aheadCount = 0L
+
+  /** "in Xms out Yms again Z ahead A" since the last call; resets the counters. */
+  fun takeWaitStats(): String {
+    val s = String.format(java.util.Locale.US, "waits: no-input %dms, no-output-slot %dms, decoder-full %d, ahead %.1f frames",
+      waitNoInputNs / 1_000_000, waitNoOutputNs / 1_000_000, againSleeps,
+      if (aheadCount > 0) aheadSum.toDouble() / aheadCount else 0.0)
+    waitNoInputNs = 0; waitNoOutputNs = 0; againSleeps = 0; aheadSum = 0; aheadCount = 0
+    return s
+  }
     private set
 
   /** Why the helper process couldn't be used, if it was requested and failed. */
@@ -163,6 +178,7 @@ class SoftHdrDecoder(
 
   override fun dequeueOutputBuffer(): VideoDecoderOutputBuffer? = synchronized(lock) {
     exception?.let { throw it }
+    aheadSum += queuedOutputs.size; aheadCount++
     queuedOutputs.removeFirstOrNull()
   }
 
@@ -226,7 +242,13 @@ class SoftHdrDecoder(
       val generation: Int
       val isDraining: Boolean
       synchronized(lock) {
-        while (!released && exception == null && !canWork()) lock.wait()
+        while (!released && exception == null && !canWork()) {
+          val noOutput = availableOutputs.isEmpty()
+          val t0 = System.nanoTime()
+          lock.wait()
+          val dt = System.nanoTime() - t0
+          if (noOutput) waitNoOutputNs += dt else waitNoInputNs += dt
+        }
         if (released || exception != null) return
         out = availableOutputs.removeFirst()
         input = if (draining) null else queuedInputs.firstOrNull()
@@ -288,7 +310,7 @@ class SoftHdrDecoder(
           availableOutputs.addLast(out)
         }
       }
-      if (idle) Thread.sleep(1)
+      if (idle) { againSleeps++; Thread.sleep(1) }
     }
   }
 

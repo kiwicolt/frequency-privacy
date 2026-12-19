@@ -310,7 +310,7 @@ class PlayerActivity : ComponentActivity() {
       if (stats.visibility == View.VISIBLE) stats.text = buildStats()
       // Same stats in logcat every 5 s (tag HDRTube), for diagnosing over adb.
       if (++statsLogTick % 10 == 0 && player?.isPlaying == true) {
-        android.util.Log.i("HDRTube", buildStats().replace('\n', '|'))
+        android.util.Log.i("HDRTube", buildStats().replace('\n', '|') + "|" + (hdrRenderer?.takeWaitStats() ?: "") + "|" + hdrView.takeDrawStats())
       }
       ui.postDelayed(this, 500)
     }

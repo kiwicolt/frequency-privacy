@@ -179,6 +179,18 @@ class HdrVideoView @JvmOverloads constructor(
     }
   }
 
+  @Volatile private var drawMsSum = 0f
+  @Volatile private var drawMsMax = 0f
+  @Volatile private var drawCount = 0
+
+  /** Average / worst time per frame on the GL thread (upload + draw + swap) since the last call. */
+  fun takeDrawStats(): String {
+    val s = String.format(java.util.Locale.US, "draw avg %.1f ms, max %.1f ms (%d frames)",
+      if (drawCount > 0) drawMsSum / drawCount else 0f, drawMsMax, drawCount)
+    drawMsSum = 0f; drawMsMax = 0f; drawCount = 0
+    return s
+  }
+
   private fun drawPending() {
     val buffer = pending.getAndSet(null) ?: return
     val state = gl
@@ -187,7 +199,10 @@ class HdrVideoView @JvmOverloads constructor(
       return
     }
     try {
+      val t0 = System.nanoTime()
       state.draw(buffer)
+      val ms = (System.nanoTime() - t0) / 1e6f
+      drawMsSum += ms; drawCount++; if (ms > drawMsMax) drawMsMax = ms
       updateStatus(state, null)
     } catch (t: Throwable) {
       Log.e(TAG, "draw failed", t)

@@ -34,6 +34,7 @@ class HdrVideoRenderer(
   val decodedFrames: Long get() = decoder?.decodedFrames ?: 0
   val decoderName: String? get() = decoder?.name
   val helperError: String? get() = decoder?.helperError
+  fun takeWaitStats(): String? = decoder?.takeWaitStats()
 
   override fun getName() = "HdrVideoRenderer"
 
