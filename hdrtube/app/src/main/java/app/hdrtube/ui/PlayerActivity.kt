@@ -358,8 +358,8 @@ class PlayerActivity : ComponentActivity() {
       when (event.keyCode) {
         KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_PROG_RED, KeyEvent.KEYCODE_BUTTON_Y -> {
           val show = stats.visibility != View.VISIBLE
+          // Only for this video: the overlay never stays on by accident.
           stats.visibility = if (show) View.VISIBLE else View.GONE
-          prefs.showStats = show
           return true
         }
         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {

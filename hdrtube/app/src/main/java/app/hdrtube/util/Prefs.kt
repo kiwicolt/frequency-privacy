@@ -60,6 +60,6 @@ class Prefs(context: Context) {
     set(v) = sp.edit().putBoolean("codecAutoSwitched", v).apply()
 
   var showStats: Boolean
-    get() = sp.getBoolean("showStats", false)
-    set(v) = sp.edit().putBoolean("showStats", v).apply()
+    get() = sp.getBoolean("statsOverlay", false)
+    set(v) = sp.edit().putBoolean("statsOverlay", v).apply()
 }
