@@ -45,6 +45,7 @@ import app.hdrtube.net.Http
 import app.hdrtube.player.Selection
 import app.hdrtube.player.StreamSelector
 import app.hdrtube.render.HdrVideoView
+import app.hdrtube.util.CodecPreference
 import app.hdrtube.util.Prefs
 import app.hdrtube.yt.AdaptiveFormat
 import app.hdrtube.yt.DashManifest
@@ -240,12 +241,47 @@ class PlayerActivity : ComponentActivity() {
         val dDropped = droppedFrames - droppedAtLastCheck
         val total = dRendered + dDropped
         if (skipWatchdogWindow) skipWatchdogWindow = false
-        else if (total > 60 && dDropped * 100 / total > 12) downgrade(sel.video)
+        else if (total > 60 && dDropped * 100 / total > 12) {
+          // First try the other HDR codec at the same resolution (on a Shield TV's
+          // Cortex-A57, VP9 decodes ~30% faster than AV1); only then drop resolution.
+          if (!switchCodec(sel)) downgrade(sel.video)
+        }
         renderedAtLastCheck = rendered
         droppedAtLastCheck = droppedFrames
       }
       ui.postDelayed(this, 5_000)
     }
+  }
+
+  private var codecSwitched = false
+
+  /** Restarts playback with the other HDR codec; remembered as this device's preference. */
+  private fun switchCodec(sel: Selection): Boolean {
+    if (codecSwitched || maxAllowedHeight != Int.MAX_VALUE) return false
+    val d = details ?: return false
+    val p = player ?: return false
+    val other = when (prefs.codec) {
+      CodecPreference.AV1_FIRST -> CodecPreference.VP9_FIRST
+      CodecPreference.VP9_FIRST -> CodecPreference.AV1_FIRST
+      else -> return false
+    }
+    val alt = StreamSelector.select(d, prefs.maxHeight, other) ?: return false
+    val current = p.videoFormat?.height ?: return false
+    if (!alt.hdr || alt.video.last().codec == sel.video.last().codec || alt.video.last().height < current) return false
+    codecSwitched = true
+    prefs.codec = other
+    val position = p.currentPosition
+    android.util.Log.w("HDRTube", "switching codec to ${alt.video.last().codec}: " + buildStats().replace('\n', '|'))
+    ui.removeCallbacks(watchdog)
+    ui.removeCallbacks(statsTick)
+    p.release()
+    player = null
+    droppedFrames = 0; droppedAtLastCheck = 0; renderedAtLastCheck = 0
+    skipWatchdogWindow = true
+    start(d)
+    player?.seekTo(position)
+    toast("Switched to ${alt.video.last().codec}: it decodes faster on this device")
+    return true
   }
 
   private fun downgrade(reps: List<AdaptiveFormat>) {

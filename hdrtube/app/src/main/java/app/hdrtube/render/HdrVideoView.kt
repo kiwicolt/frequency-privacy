@@ -445,7 +445,7 @@ class HdrVideoView @JvmOverloads constructor(
         EGL14.eglSwapInterval(display, 1)
         return GlState(
           display, context, eglSurface, hdr, hasPq, hasSmpte, hasCta,
-          if (hdr) "RGBA_1010102 / BT2020_PQ" else "RGBA_8888 / sRGB",
+          if (hdr) "$lastConfigFormat / BT2020_PQ" else "RGBA_8888 / sRGB",
           error,
         )
       }
@@ -471,7 +471,7 @@ class HdrVideoView @JvmOverloads constructor(
           EGL14.eglGetConfigAttrib(display, c, EGL14.EGL_RED_SIZE, v, 0)
           val r = v[0]
           EGL14.eglGetConfigAttrib(display, c, EGL14.EGL_ALPHA_SIZE, v, 0)
-          if (r == bits[0] && v[0] == bits[3]) return c
+          if (r == bits[0] && v[0] == bits[3]) { if (hdr) lastConfigFormat = "RGBA_1010102"; return c }
         }
         if (!hdr) return null
         // Some drivers (Tegra) don't match the exact request: take any 10-bit
@@ -491,8 +491,25 @@ class HdrVideoView @JvmOverloads constructor(
           seen += "R${r}G${g}B${b}A${a}${if (window) "w" else ""}${if (es3) "3" else ""}"
           if (best == null && r == 10 && g == 10 && b == 10 && window && es3) best = c
         }
-        Log.i(TAG, "EGL configs: ${seen.joinToString()}; 10-bit window config ${if (best != null) "found" else "NOT found"}")
-        return best
+        if (best != null) { lastConfigFormat = "RGBA_1010102"; return best }
+        // No 10-bit surface (Tegra X1): a half-float surface carries PQ just as well.
+        val ext = EGL14.eglQueryString(display, EGL14.EGL_EXTENSIONS) ?: ""
+        var f16: EGLConfig? = null
+        if (ext.contains("EGL_EXT_pixel_format_float")) {
+          val fAttribs = intArrayOf(
+            EGL_COLOR_COMPONENT_TYPE_EXT, EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT,
+            EGL14.EGL_RED_SIZE, 16, EGL14.EGL_GREEN_SIZE, 16, EGL14.EGL_BLUE_SIZE, 16, EGL14.EGL_ALPHA_SIZE, 16,
+            EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+            EGL14.EGL_NONE,
+          )
+          val fc = arrayOfNulls<EGLConfig>(4)
+          val fn = IntArray(1)
+          if (EGL14.eglChooseConfig(display, fAttribs, 0, fc, 0, fc.size, fn, 0) && fn[0] > 0) f16 = fc[0]
+        }
+        Log.i(TAG, "EGL configs: ${seen.joinToString()}; 10-bit: none; FP16: ${if (f16 != null) "yes" else "no"}")
+        if (f16 != null) lastConfigFormat = "RGBA_F16"
+        return f16
       }
     }
   }
@@ -500,6 +517,10 @@ class HdrVideoView @JvmOverloads constructor(
   companion object {
     private const val TAG = "HdrVideoView"
     private const val EGL_OPENGL_ES3_BIT = 0x40
+    private const val EGL_COLOR_COMPONENT_TYPE_EXT = 0x3339
+    private const val EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT = 0x333B
+    /** Pixel format of the last HDR config chosen, for the stats overlay. */
+    @Volatile private var lastConfigFormat = "RGBA_1010102"
     private const val EGL_GL_COLORSPACE_KHR = 0x309D
     private const val EGL_GL_COLORSPACE_BT2020_PQ_EXT = 0x3340
     private const val EGL_SMPTE2086_DISPLAY_PRIMARY_RX_EXT = 0x3341
