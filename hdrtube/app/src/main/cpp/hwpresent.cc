@@ -1,22 +1,28 @@
-// Direct presentation of rendered frames to the display hardware.
+// 10-bit HDR output without a 10-bit EGL config.
 //
-// The plain GL path renders each frame into the SurfaceView's window buffer.
-// Tegra's EGL has no 10-bit window format, so for HDR that buffer is half
-// float (8 bytes/pixel), and the GPU, the display engine and the CPU decoder
-// all share one memory bus; the decoder is memory-bound and measurably slows
-// down under that traffic.
+// The plain GL path renders each frame into the SurfaceView's window through
+// EGL. Tegra's EGL has no 10-bit window config, so for HDR that surface is
+// half float (8 bytes/pixel), and the GPU, the display engine and the CPU
+// decoder share one memory bus; the decoder is memory-bound and measurably
+// slows down under that traffic.
 //
-// Here the GPU renders the same shader output into 10-bit RGB buffers
-// (RGBA 10:10:10:2, 4 bytes/pixel) allocated as AHardwareBuffers, which are
-// handed to SurfaceFlinger as their own layer: an ASurfaceControl child of the
-// SurfaceView with dataspace BT2020 PQ and the HDR10 metadata. The display
-// hardware scales the layer and outputs HDR10. (The Shield's gralloc has no
-// 10-bit YUV display format; converting to RGB on the CPU instead measured
-// 8 ms per 1080p frame on its Cortex-A57, so the GPU keeps that job.)
+// Here the app does what EGL does internally, with a format EGL won't offer:
+// it connects to the SurfaceView's window as its producer, asks for
+// RGBA 10:10:10:2 buffers (4 bytes/pixel) with dataspace BT2020 PQ and HDR10
+// metadata, dequeues each buffer, renders the same shader output into it
+// through an EGLImage-backed framebuffer, and queues it. SurfaceFlinger and
+// the display hardware then see exactly what an EGL BT2020_PQ window gives
+// them, at half the size.
 //
-// The API 29+ functions are looked up at runtime (the app supports API 24).
-// All calls except the transaction callback run on the app's GL thread with
-// its EGL context current.
+// (ASurfaceControl would be the public way to show such buffers, but on
+// Android 11 ASurfaceTransaction_setBufferDataSpace rejects BT2020_PQ on every
+// device: its HDR-support check is inverted. The buffer dataspace on a window
+// has no such check.)
+//
+// The window calls are the LL-NDK ones exported by libnativewindow plus
+// perform() for connecting, through the ANativeWindow struct, whose layout is
+// frozen ABI (system/window.h) and is checked by magic and size before use.
+// Everything runs on the app's GL thread with its EGL context current.
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
@@ -24,7 +30,6 @@
 #include <android/hardware_buffer.h>
 #include <android/log.h>
 #include <android/native_window.h>
-#include <android/rect.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <poll.h>
@@ -33,10 +38,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#include <condition_variable>
-#include <memory>
-#include <mutex>
 #include <string>
+#include <type_traits>
 
 #include "hwpresent.h"
 
@@ -46,40 +49,56 @@
 
 namespace {
 
-struct SC;   // ASurfaceControl
-struct STx;  // ASurfaceTransaction
-struct SSt;  // ASurfaceTransactionStats
+// --- system/window.h (frozen ABI) ---
+struct NativeBase {
+  int magic;
+  int version;
+  void* reserved[4];
+  void (*incRef)(NativeBase*);
+  void (*decRef)(NativeBase*);
+};
+struct WindowBuffer;  // ANativeWindowBuffer
+struct Window {
+  NativeBase common;
+  const uint32_t flags;
+  const int minSwapInterval;
+  const int maxSwapInterval;
+  const float xdpi;
+  const float ydpi;
+  intptr_t oem[4];
+  int (*setSwapInterval)(Window*, int);
+  int (*dequeueBuffer_DEPRECATED)(Window*, WindowBuffer**);
+  int (*lockBuffer_DEPRECATED)(Window*, WindowBuffer*);
+  int (*queueBuffer_DEPRECATED)(Window*, WindowBuffer*);
+  int (*query)(const Window*, int, int*);
+  int (*perform)(Window*, int, ...);
+  int (*cancelBuffer_DEPRECATED)(Window*, WindowBuffer*);
+  int (*dequeueBuffer)(Window*, WindowBuffer**, int*);
+  int (*queueBuffer)(Window*, WindowBuffer*, int);
+  int (*cancelBuffer)(Window*, WindowBuffer*, int);
+};
+constexpr int kWindowMagic = ('_' << 24) | ('w' << 16) | ('n' << 8) | 'd';
+constexpr int NATIVE_WINDOW_SET_SCALING_MODE = 10;
+constexpr int NATIVE_WINDOW_API_CONNECT = 13;
+constexpr int NATIVE_WINDOW_API_DISCONNECT = 14;
+constexpr int NATIVE_WINDOW_SET_BUFFERS_DATASPACE = 19;
+constexpr int NATIVE_WINDOW_SET_BUFFERS_SMPTE2086_METADATA = 32;
+constexpr int NATIVE_WINDOW_SET_BUFFERS_CTA861_3_METADATA = 33;
+constexpr int NATIVE_WINDOW_API_EGL = 1;
+constexpr int NATIVE_WINDOW_SCALING_MODE_SCALE_TO_WINDOW = 1;
 
 struct XY { float x, y; };
-struct Smpte2086 { XY r, g, b, white; float maxLum, minLum; };
-struct Cta861 { float maxCll, maxFall; };
-
-using OnComplete = void (*)(void*, SSt*);
+struct Smpte2086 { XY r, g, b, white; float maxLum, minLum; };  // android_smpte2086_metadata
+struct Cta861 { float maxCll, maxFall; };                     // android_cta861_3_metadata
 
 struct Api {
   bool ok = false;
-  int (*hb_allocate)(const AHardwareBuffer_Desc*, AHardwareBuffer**);
-  void (*hb_release)(AHardwareBuffer*);
   int (*hb_is_supported)(const AHardwareBuffer_Desc*);
-  SC* (*sc_from_window)(ANativeWindow*, const char*);
-  void (*sc_release)(SC*);
-  STx* (*tx_create)();
-  void (*tx_delete)(STx*);
-  void (*tx_apply)(STx*);
-  void (*tx_on_complete)(STx*, void*, OnComplete);
-  int (*st_prev_release_fence)(SSt*, SC*);
-  void (*tx_set_buffer)(STx*, SC*, AHardwareBuffer*, int);
-  void (*tx_set_geometry)(STx*, SC*, const ARect&, const ARect&, int32_t);
-  void (*tx_set_visibility)(STx*, SC*, int8_t);
-  void (*tx_set_z)(STx*, SC*, int32_t);
-  void (*tx_set_transparency)(STx*, SC*, int8_t);
-  void (*tx_set_dataspace)(STx*, SC*, int32_t);
-  void (*tx_set_smpte2086)(STx*, SC*, Smpte2086*);
-  void (*tx_set_cta861)(STx*, SC*, Cta861*);
-  void (*tx_reparent)(STx*, SC*, SC*);
-  void (*tx_set_frame_rate)(STx*, SC*, float, int8_t);  // API 30, optional
-  // EGL / GL extensions
-  EGLClientBuffer (*egl_client_buffer)(const AHardwareBuffer*);
+  int (*win_dequeue)(ANativeWindow*, WindowBuffer**, int*);
+  int (*win_queue)(ANativeWindow*, WindowBuffer*, int);
+  int (*win_cancel)(ANativeWindow*, WindowBuffer*, int);
+  int (*win_set_usage)(ANativeWindow*, uint64_t);
+  int32_t (*win_set_frame_rate)(ANativeWindow*, float, int8_t);  // API 30, optional
   PFNEGLCREATEIMAGEKHRPROC egl_create_image;
   PFNEGLDESTROYIMAGEKHRPROC egl_destroy_image;
   PFNGLEGLIMAGETARGETTEXTURE2DOESPROC gl_image_target;
@@ -88,53 +107,38 @@ struct Api {
 const Api& api() {
   static Api a = [] {
     Api r{};
-    void* lib = dlopen("libandroid.so", RTLD_NOW);
+    void* lib = dlopen("libnativewindow.so", RTLD_NOW);
+    if (!lib) lib = dlopen("libandroid.so", RTLD_NOW);
     if (!lib) return r;
     bool all = true;
     auto sym = [&](auto& fn, const char* name) {
       fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(dlsym(lib, name));
       if (!fn) all = false;
     };
-    sym(r.hb_allocate, "AHardwareBuffer_allocate");
-    sym(r.hb_release, "AHardwareBuffer_release");
     sym(r.hb_is_supported, "AHardwareBuffer_isSupported");
-    sym(r.sc_from_window, "ASurfaceControl_createFromWindow");
-    sym(r.sc_release, "ASurfaceControl_release");
-    sym(r.tx_create, "ASurfaceTransaction_create");
-    sym(r.tx_delete, "ASurfaceTransaction_delete");
-    sym(r.tx_apply, "ASurfaceTransaction_apply");
-    sym(r.tx_on_complete, "ASurfaceTransaction_setOnComplete");
-    sym(r.st_prev_release_fence, "ASurfaceTransactionStats_getPreviousReleaseFenceFd");
-    sym(r.tx_set_buffer, "ASurfaceTransaction_setBuffer");
-    sym(r.tx_set_geometry, "ASurfaceTransaction_setGeometry");
-    sym(r.tx_set_visibility, "ASurfaceTransaction_setVisibility");
-    sym(r.tx_set_z, "ASurfaceTransaction_setZOrder");
-    sym(r.tx_set_transparency, "ASurfaceTransaction_setBufferTransparency");
-    sym(r.tx_set_dataspace, "ASurfaceTransaction_setBufferDataSpace");
-    sym(r.tx_set_smpte2086, "ASurfaceTransaction_setHdrMetadata_smpte2086");
-    sym(r.tx_set_cta861, "ASurfaceTransaction_setHdrMetadata_cta861_3");
-    sym(r.tx_reparent, "ASurfaceTransaction_reparent");
-    r.tx_set_frame_rate = reinterpret_cast<decltype(r.tx_set_frame_rate)>(
-        dlsym(lib, "ASurfaceTransaction_setFrameRate"));
-    r.egl_client_buffer = reinterpret_cast<decltype(r.egl_client_buffer)>(
-        eglGetProcAddress("eglGetNativeClientBufferANDROID"));
+    sym(r.win_dequeue, "ANativeWindow_dequeueBuffer");
+    sym(r.win_queue, "ANativeWindow_queueBuffer");
+    sym(r.win_cancel, "ANativeWindow_cancelBuffer");
+    sym(r.win_set_usage, "ANativeWindow_setUsage");
+    r.win_set_frame_rate = reinterpret_cast<decltype(r.win_set_frame_rate)>(dlsym(lib, "ANativeWindow_setFrameRate"));
     r.egl_create_image = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(eglGetProcAddress("eglCreateImageKHR"));
     r.egl_destroy_image = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(eglGetProcAddress("eglDestroyImageKHR"));
     r.gl_image_target = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(
         eglGetProcAddress("glEGLImageTargetTexture2DOES"));
-    r.ok = all && r.egl_client_buffer && r.egl_create_image && r.egl_destroy_image && r.gl_image_target;
+    r.ok = all && r.egl_create_image && r.egl_destroy_image && r.gl_image_target;
+    if (!r.ok) LOGW("window/EGL entry points missing");
     return r;
   }();
   return a;
 }
 
-constexpr uint32_t kFormat = AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM;
+constexpr int32_t kFormat = AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM;
 constexpr uint64_t kUsage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
                             AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
                             AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
-// ADATASPACE_BT2020_PQ: STANDARD_BT2020 | TRANSFER_ST2084 | RANGE_FULL.
-constexpr int kDataspaceRgbPq = 163971072;
-constexpr int kSlots = 4;
+// HAL_DATASPACE_BT2020_PQ: STANDARD_BT2020 | TRANSFER_ST2084 | RANGE_FULL.
+constexpr int kDataspaceBt2020Pq = 163971072;
+constexpr int kMaxTargets = 8;
 
 int64_t mono_ns() {
   timespec ts;
@@ -152,72 +156,25 @@ bool wait_fence(int fd, int timeout_ms) {
   return r > 0;
 }
 
-struct Slot {
-  AHardwareBuffer* hb = nullptr;
-  int release_fence = -1;
-  bool busy = false;  // owned by SurfaceFlinger
-};
-
-// Shared with transaction-complete callbacks, which can outlive the presenter.
-struct State {
-  std::mutex mu;
-  std::condition_variable cv;
-  SC* sc = nullptr;
-  Slot slots[kSlots];
-
-  ~State() {
-    for (auto& s : slots) {
-      if (s.release_fence >= 0) close(s.release_fence);
-      if (s.hb) api().hb_release(s.hb);
-    }
-    if (sc) api().sc_release(sc);
-  }
-};
-
-struct Callback {
-  std::shared_ptr<State> state;
-  int prev = -1;  // slot replaced by this transaction
-};
-
-void on_complete(void* ctx, SSt* stats) {
-  auto* cb = static_cast<Callback*>(ctx);
-  {
-    std::lock_guard<std::mutex> lk(cb->state->mu);
-    int fd = api().st_prev_release_fence(stats, cb->state->sc);
-    if (cb->prev >= 0) {
-      Slot& s = cb->state->slots[cb->prev];
-      if (s.release_fence >= 0) close(s.release_fence);
-      s.release_fence = fd;
-      s.busy = false;
-    } else if (fd >= 0) {
-      close(fd);
-    }
-  }
-  cb->state->cv.notify_all();
-  delete cb;
-}
-
-// GL side of a slot: the buffer as a render target.
+// A window buffer as a GL render target.
 struct Target {
+  WindowBuffer* buffer = nullptr;
   EGLImageKHR image = EGL_NO_IMAGE_KHR;
   GLuint tex = 0, fbo = 0;
 };
 
 struct Presenter {
-  std::shared_ptr<State> st = std::make_shared<State>();
-  Target targets[kSlots];
+  ANativeWindow* window = nullptr;
+  Window* win = nullptr;  // the same object, through its struct
   EGLDisplay display = EGL_NO_DISPLAY;
+  Target targets[kMaxTargets];
   int width = 0, height = 0;
-  int last = -1;   // slot on screen (or queued)
-  int pending = -1;  // slot being rendered (between begin and end)
-  bool dataspace_set = false;
+  WindowBuffer* current = nullptr;  // dequeued, being drawn
   float md[12] = {};
   bool have_md = false;
-  bool shown = false;
-  float frame_rate = 0;
-  int64_t frames = 0, drops = 0;
+  int64_t drops = 0;
   // Time per step since the last hw_stats(), ns.
-  int64_t t_wait = 0, t_render = 0, t_submit = 0, n = 0, t_begin = 0, t_end_start = 0;
+  int64_t t_dequeue = 0, t_render = 0, t_queue = 0, n = 0, t_begin = 0;
 
   void free_targets() {
     for (auto& t : targets) {
@@ -228,77 +185,39 @@ struct Presenter {
     }
   }
 
-  bool allocate(int w, int h) {
+  Target* target_for(WindowBuffer* b) {
+    for (auto& t : targets)
+      if (t.buffer == b) return &t;
+    Target* t = nullptr;
+    for (auto& c : targets)
+      if (!c.buffer) { t = &c; break; }
+    if (!t) {  // the window reallocated its buffers: start over
+      free_targets();
+      t = &targets[0];
+    }
     const Api& a = api();
-    free_targets();
-    {
-      std::lock_guard<std::mutex> lk(st->mu);
-      for (auto& s : st->slots) {
-        if (s.release_fence >= 0) close(s.release_fence);
-        if (s.hb) a.hb_release(s.hb);
-        s = Slot();
-      }
-    }
-    width = height = 0;
     display = eglGetCurrentDisplay();
-    AHardwareBuffer_Desc d = {};
-    d.width = (uint32_t)w;
-    d.height = (uint32_t)h;
-    d.layers = 1;
-    d.format = kFormat;
-    d.usage = kUsage;
-    for (int i = 0; i < kSlots; i++) {
-      Slot& s = st->slots[i];
-      if (a.hb_allocate(&d, &s.hb) != 0) {
-        LOGW("RGBA1010102 %dx%d allocation failed", w, h);
-        s.hb = nullptr;
-        return false;
-      }
-      Target& t = targets[i];
-      const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
-      t.image = a.egl_create_image(display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
-                                   a.egl_client_buffer(s.hb), attrs);
-      if (t.image == EGL_NO_IMAGE_KHR) {
-        LOGW("eglCreateImageKHR failed: 0x%x", eglGetError());
-        return false;
-      }
-      glGenTextures(1, &t.tex);
-      glBindTexture(GL_TEXTURE_2D, t.tex);
-      a.gl_image_target(GL_TEXTURE_2D, (GLeglImageOES)t.image);
-      glGenFramebuffers(1, &t.fbo);
-      glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
-      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.tex, 0);
-      GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+    t->image = a.egl_create_image(display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
+                                  reinterpret_cast<EGLClientBuffer>(b), attrs);
+    if (t->image == EGL_NO_IMAGE_KHR) {
+      LOGW("eglCreateImageKHR failed: 0x%x", eglGetError());
+      return nullptr;
+    }
+    glGenTextures(1, &t->tex);
+    glBindTexture(GL_TEXTURE_2D, t->tex);
+    a.gl_image_target(GL_TEXTURE_2D, (GLeglImageOES)t->image);
+    glGenFramebuffers(1, &t->fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, 0);
+    GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    t->buffer = b;  // freed with the others even if unusable
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+      LOGW("window buffer not renderable: 0x%x", status);
       glBindFramebuffer(GL_FRAMEBUFFER, 0);
-      if (status != GL_FRAMEBUFFER_COMPLETE) {
-        LOGW("render target incomplete: 0x%x", status);
-        return false;
-      }
+      return nullptr;
     }
-    width = w;
-    height = h;
-    last = -1;
-    LOGI("RGBA1010102 %dx%d render targets ready", w, h);
-    return true;
-  }
-
-  // A slot SurfaceFlinger has given back, after its release fence; -1 if none soon.
-  int acquire_slot() {
-    int k = -1, fence = -1;
-    {
-      std::unique_lock<std::mutex> lk(st->mu);
-      for (int attempt = 0; attempt < 2 && k < 0; attempt++) {
-        for (int i = 1; i <= kSlots; i++) {
-          int c = ((last < 0 ? 0 : last) + i) % kSlots;
-          if (!st->slots[c].busy && c != last) { k = c; break; }
-        }
-        if (k < 0) st->cv.wait_for(lk, std::chrono::milliseconds(20));
-      }
-      if (k < 0) return -1;
-      fence = st->slots[k].release_fence;
-      st->slots[k].release_fence = -1;
-    }
-    return wait_fence(fence, 50) ? k : -1;
+    return t;
   }
 };
 
@@ -319,92 +238,104 @@ int hw_probe(int width, int height) {
 void* hw_create(ANativeWindow* window) {
   const Api& a = api();
   if (!a.ok || !window) return nullptr;
-  SC* sc = a.sc_from_window(window, "HDRTube video");
-  if (!sc) return nullptr;
+  auto* w = reinterpret_cast<Window*>(window);
+  if (w->common.magic != kWindowMagic || w->common.version != (int)sizeof(Window) || !w->perform) {
+    LOGW("unexpected ANativeWindow layout (magic %x, size %d)", w->common.magic, w->common.version);
+    return nullptr;
+  }
+  int r = w->perform(w, NATIVE_WINDOW_API_CONNECT, NATIVE_WINDOW_API_EGL);
+  if (r != 0) {
+    LOGW("window connect failed: %d", r);
+    return nullptr;
+  }
+  ANativeWindow_acquire(window);
   auto* p = new Presenter();
-  p->st->sc = sc;
+  p->window = window;
+  p->win = w;
+  bool ok = a.win_set_usage(window, kUsage) == 0 &&
+            w->perform(w, NATIVE_WINDOW_SET_BUFFERS_DATASPACE, kDataspaceBt2020Pq) == 0;
+  w->perform(w, NATIVE_WINDOW_SET_SCALING_MODE, NATIVE_WINDOW_SCALING_MODE_SCALE_TO_WINDOW);
+  if (!ok) {
+    LOGW("window setup failed");
+    hw_destroy(p);
+    return nullptr;
+  }
   return p;
 }
 
 void hw_set_frame_rate(void* handle, float fps) {
-  if (handle) static_cast<Presenter*>(handle)->frame_rate = fps;
+  auto* p = static_cast<Presenter*>(handle);
+  if (p && fps > 0 && api().win_set_frame_rate) api().win_set_frame_rate(p->window, fps, 1);
 }
 
 int hw_begin(void* handle, int width, int height) {
   auto* p = static_cast<Presenter*>(handle);
-  if (!p || !p->st->sc) return HW_ERROR;
-  if ((width != p->width || height != p->height) && !p->allocate(width, height)) return HW_ERROR;
+  const Api& a = api();
+  if (!p || p->current) return HW_ERROR;
+  if (width != p->width || height != p->height) {
+    if (ANativeWindow_setBuffersGeometry(p->window, width, height, kFormat) != 0) {
+      LOGW("setBuffersGeometry %dx%d failed", width, height);
+      return HW_ERROR;
+    }
+    p->width = width;
+    p->height = height;
+    LOGI("RGBA1010102 %dx%d BT2020_PQ window buffers", width, height);
+  }
   int64_t t0 = mono_ns();
-  int k = p->acquire_slot();
-  int64_t t1 = mono_ns();
-  p->t_wait += t1 - t0;
-  if (k < 0) {
+  WindowBuffer* b = nullptr;
+  int fence = -1;
+  int r = a.win_dequeue(p->window, &b, &fence);
+  if (r != 0 || !b) {
+    LOGW("dequeueBuffer failed: %d", r);
+    return HW_ERROR;
+  }
+  if (!wait_fence(fence, 100)) {
+    a.win_cancel(p->window, b, -1);
     p->drops++;
     return HW_DROPPED;
   }
-  p->pending = k;
+  int64_t t1 = mono_ns();
+  p->t_dequeue += t1 - t0;
+  Target* t = p->target_for(b);
+  if (!t) {
+    a.win_cancel(p->window, b, -1);
+    return HW_ERROR;
+  }
+  p->current = b;
   p->t_begin = t1;
-  glBindFramebuffer(GL_FRAMEBUFFER, p->targets[k].fbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
   glViewport(0, 0, width, height);
   return HW_OK;
 }
 
-int hw_end(void* handle, int view_w, int view_h, const float* md) {
+int hw_end(void* handle, const float* md) {
   auto* p = static_cast<Presenter*>(handle);
   const Api& a = api();
-  if (!p || p->pending < 0) return HW_ERROR;
-  const int k = p->pending;
-  p->pending = -1;
+  if (!p || !p->current) return HW_ERROR;
+  WindowBuffer* b = p->current;
+  p->current = nullptr;
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  int64_t t0 = mono_ns();
-  // No native fence sync on this driver: wait for the GPU here. The render
-  // thread does nothing else meanwhile, and it is ~1-2 ms of GPU time.
+  // No native fence sync on this driver: wait for the GPU here (~1-3 ms).
   glFinish();
   int64_t t1 = mono_ns();
   p->t_render += t1 - p->t_begin;
-
-  STx* t = a.tx_create();
-  SC* sc = p->st->sc;
-  // Letterbox into the SurfaceView (its surface is the size of the view).
-  ARect src = {0, 0, p->width, p->height};
-  int dw = view_w, dh = view_h;
-  if ((int64_t)p->width * view_h > (int64_t)view_w * p->height) dh = (int)((int64_t)view_w * p->height / p->width);
-  else dw = (int)((int64_t)view_h * p->width / p->height);
-  ARect dst = {(view_w - dw) / 2, (view_h - dh) / 2, (view_w - dw) / 2 + dw, (view_h - dh) / 2 + dh};
-  a.tx_set_buffer(t, sc, p->st->slots[k].hb, -1);
-  a.tx_set_geometry(t, sc, src, dst, 0);
-  if (!p->shown) {
-    a.tx_set_visibility(t, sc, 1);
-    a.tx_set_z(t, sc, 1);
-    a.tx_set_transparency(t, sc, 2 /* opaque */);
-    if (a.tx_set_frame_rate && p->frame_rate > 0) a.tx_set_frame_rate(t, sc, p->frame_rate, 1);
-    p->shown = true;
-  }
-  if (!p->dataspace_set) {
-    a.tx_set_dataspace(t, sc, kDataspaceRgbPq);
-    p->dataspace_set = true;
-  }
   if (md && (!p->have_md || memcmp(md, p->md, sizeof p->md) != 0)) {
     Smpte2086 s = {{md[0], md[1]}, {md[2], md[3]}, {md[4], md[5]}, {md[6], md[7]}, md[8], md[9]};
-    a.tx_set_smpte2086(t, sc, &s);
+    p->win->perform(p->win, NATIVE_WINDOW_SET_BUFFERS_SMPTE2086_METADATA, &s);
     if (md[10] > 0) {
       Cta861 c = {md[10], md[11]};
-      a.tx_set_cta861(t, sc, &c);
+      p->win->perform(p->win, NATIVE_WINDOW_SET_BUFFERS_CTA861_3_METADATA, &c);
     }
     memcpy(p->md, md, sizeof p->md);
     p->have_md = true;
   }
-  {
-    std::lock_guard<std::mutex> lk(p->st->mu);
-    p->st->slots[k].busy = true;
-  }
-  a.tx_on_complete(t, new Callback{p->st, p->last}, on_complete);
-  a.tx_apply(t);
-  a.tx_delete(t);
-  p->last = k;
-  p->frames++;
-  p->t_submit += mono_ns() - t1;
+  int r = a.win_queue(p->window, b, -1);
+  p->t_queue += mono_ns() - t1;
   p->n++;
+  if (r != 0) {
+    LOGW("queueBuffer failed: %d", r);
+    return HW_ERROR;
+  }
   return HW_OK;
 }
 
@@ -413,32 +344,19 @@ std::string hw_stats(void* handle) {
   if (!p || !p->n) return "";
   char buf[200];
   const double n = (double)p->n * 1e6;
-  snprintf(buf, sizeof buf, "direct ms/frame: wait %.2f, render %.2f, submit %.2f (%lld frames, %lld dropped)",
-           p->t_wait / n, p->t_render / n, p->t_submit / n, (long long)p->n, (long long)p->drops);
-  p->t_wait = p->t_render = p->t_submit = p->n = 0;
+  snprintf(buf, sizeof buf, "direct ms/frame: dequeue %.2f, render %.2f, queue %.2f (%lld frames, %lld dropped)",
+           p->t_dequeue / n, p->t_render / n, p->t_queue / n, (long long)p->n, (long long)p->drops);
+  p->t_dequeue = p->t_render = p->t_queue = p->n = 0;
   return buf;
-}
-
-void hw_hide(void* handle) {
-  auto* p = static_cast<Presenter*>(handle);
-  if (!p || !p->shown) return;
-  const Api& a = api();
-  STx* t = a.tx_create();
-  a.tx_set_visibility(t, p->st->sc, 0);
-  a.tx_apply(t);
-  a.tx_delete(t);
-  p->shown = false;
 }
 
 void hw_destroy(void* handle) {
   auto* p = static_cast<Presenter*>(handle);
   if (!p) return;
-  const Api& a = api();
-  STx* t = a.tx_create();
-  a.tx_reparent(t, p->st->sc, nullptr);
-  a.tx_apply(t);
-  a.tx_delete(t);
+  if (p->current) api().win_cancel(p->window, p->current, -1);
   if (eglGetCurrentContext() != EGL_NO_CONTEXT) p->free_targets();
-  // Buffers and the surface control are freed with the last callback's reference.
+  // Let EGL (the GL fallback) or a new presenter connect afterwards.
+  p->win->perform(p->win, NATIVE_WINDOW_API_DISCONNECT, NATIVE_WINDOW_API_EGL);
+  ANativeWindow_release(p->window);
   delete p;
 }

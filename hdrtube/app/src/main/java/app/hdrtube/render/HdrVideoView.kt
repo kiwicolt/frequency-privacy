@@ -58,8 +58,8 @@ class HdrVideoView @JvmOverloads constructor(
 
   var outputPreference = OutputPreference.AUTO
   /**
-   * Render frames into 10-bit RGB buffers handed straight to the display hardware as
-   * their own layer, instead of into the window's half-float surface (see hwpresent.cc).
+   * Render into 10-bit RGB window buffers queued without EGL, instead of an EGL
+   * half-float window surface: half the memory traffic (see hwpresent.cc).
    * Set before [configureFor].
    */
   var preferDirect = false
@@ -129,8 +129,6 @@ class HdrVideoView @JvmOverloads constructor(
   private fun applyBufferSize() {
     val vw = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
     val vh = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-    // The direct path scales in the display hardware; keep the surface view-sized.
-    if (direct) { holder.setSizeFromLayout(); return }
     if (contentW <= 0 || contentH <= 0 || vw <= 0 || vh <= 0) return
     // Largest scale-down that still holds the whole video at full resolution.
     val s = minOf(vw.toFloat() / contentW, vh.toFloat() / contentH)
@@ -170,6 +168,7 @@ class HdrVideoView @JvmOverloads constructor(
         if (off != null) {
           if (contentFrameRate > 0f) NativeDecoder.nHwSetFrameRate(presenter, contentFrameRate)
           off.presenter = presenter
+          off.setViewSize(surfaceW, surfaceH)
           gl = off
           directActive = true
           updateStatus(off, null)
@@ -470,7 +469,7 @@ class HdrVideoView @JvmOverloads constructor(
       }
       haveFrame = true
       if (offscreen) {
-        val r = drawDirect()
+        val r = drawQuadDirect()
         if (r == NativeDecoder.HW_OK) renderedFrames++ else if (r == NativeDecoder.HW_DROPPED) directDropped++
         return r
       }
@@ -479,14 +478,17 @@ class HdrVideoView @JvmOverloads constructor(
       return NativeDecoder.HW_OK
     }
 
-    /** Draws the whole frame into a free direct-presenter buffer and shows it. */
-    private fun drawDirect(): Int {
+    /** Like [drawQuad], into a window buffer from the presenter. */
+    private fun drawQuadDirect(): Int {
       val p = presenter
       if (p == 0L) return -1
-      val r = NativeDecoder.nHwBegin(p, frameW, frameH)
+      val r = NativeDecoder.nHwBegin(p, viewW, viewH)
       if (r != NativeDecoder.HW_OK) return r
+      val (sx, sy) = letterbox()
+      GLES30.glClearColor(0f, 0f, 0f, 1f)
+      GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
       // Buffer row 0 is the top of the picture, GL's row 0 the bottom: flip.
-      setupDraw(1f, -1f)
+      setupDraw(sx, -sy)
       GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
       val md = currentHdrInfo?.let {
         mdArray[0] = it.redX; mdArray[1] = it.redY; mdArray[2] = it.greenX; mdArray[3] = it.greenY
@@ -494,16 +496,18 @@ class HdrVideoView @JvmOverloads constructor(
         mdArray[8] = it.maxLuminance; mdArray[9] = it.minLuminance; mdArray[10] = it.maxCll; mdArray[11] = it.maxFall
         mdArray
       }
-      return NativeDecoder.nHwEnd(p, viewW, viewH, md)
+      return NativeDecoder.nHwEnd(p, md)
+    }
+
+    /** Quad half-extents that letterbox the frame into the view. */
+    private fun letterbox(): Pair<Float, Float> {
+      val frameAspect = frameW.toFloat() / maxOf(1, frameH)
+      val viewAspect = viewW.toFloat() / viewH
+      return if (frameAspect > viewAspect) 1f to viewAspect / frameAspect else frameAspect / viewAspect to 1f
     }
 
     private fun drawQuad() {
-      // Letterbox to the frame's aspect ratio.
-      val frameAspect = frameW.toFloat() / maxOf(1, frameH)
-      val viewAspect = viewW.toFloat() / viewH
-      var sx = 1f
-      var sy = 1f
-      if (frameAspect > viewAspect) sy = viewAspect / frameAspect else sx = frameAspect / viewAspect
+      val (sx, sy) = letterbox()
       GLES30.glViewport(0, 0, viewW, viewH)
       GLES30.glClearColor(0f, 0f, 0f, 1f)
       GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
@@ -599,7 +603,7 @@ class HdrVideoView @JvmOverloads constructor(
           return null
         }
         return GlState(display, context, pbuffer, hdr = true, hasPqExt = true, hasSmpte2086 = true,
-          hasCta861 = true, formatName = "RGBA_1010102 layer / BT2020_PQ (display hardware)",
+          hasCta861 = true, formatName = "RGBA_1010102 / BT2020_PQ (window buffers, no EGL surface)",
           initError = null, offscreen = true)
       }
 

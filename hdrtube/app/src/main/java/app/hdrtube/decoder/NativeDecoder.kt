@@ -67,22 +67,21 @@ object NativeDecoder {
   /** Frees a held picture; any thread, also after nClose. */
   @JvmStatic external fun nReleaseHeld(handle: Long)
 
-  // Direct presentation to the display hardware (10-bit RGB layer, see hwpresent.cc).
+  // 10-bit RGB window buffers rendered by GL without EGL (see hwpresent.cc).
   const val HW_OK = 0
   const val HW_DROPPED = 1
-  /** Bit 0: Android 10+ APIs present; bit 1: 10-bit RGB render targets the display can show. */
+  /** Bit 0: entry points present; bit 1: 10-bit RGB buffers the GPU and display can use. */
   @JvmStatic external fun nHwProbe(width: Int, height: Int): Int
   @JvmStatic external fun nHwCreate(surface: android.view.Surface): Long
   @JvmStatic external fun nHwSetFrameRate(presenter: Long, fps: Float)
   /**
-   * GL thread, context current: binds a free 10-bit render target of width x height.
-   * HW_OK, HW_DROPPED (none free soon) or < 0. Draw the frame, then call [nHwEnd].
+   * GL thread, context current: dequeues a width x height window buffer and binds it as
+   * the framebuffer (row 0 = top). HW_OK, HW_DROPPED or < 0. Draw, then call [nHwEnd].
    */
   @JvmStatic external fun nHwBegin(presenter: Long, width: Int, height: Int): Int
-  /** Shows the frame drawn since [nHwBegin], letterboxed into the view. */
-  @JvmStatic external fun nHwEnd(presenter: Long, viewW: Int, viewH: Int, metadata: FloatArray?): Int
+  /** Queues the frame drawn since [nHwBegin]. */
+  @JvmStatic external fun nHwEnd(presenter: Long, metadata: FloatArray?): Int
   @JvmStatic external fun nHwStats(presenter: Long): String
-  @JvmStatic external fun nHwHide(presenter: Long)
   @JvmStatic external fun nHwDestroy(presenter: Long)
   @JvmStatic external fun nFlush(ctx: Long)
   @JvmStatic external fun nClose(ctx: Long)

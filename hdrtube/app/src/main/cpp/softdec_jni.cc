@@ -316,23 +316,18 @@ JNIEXPORT jint JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwBegin(JNIEnv*, 
   return hw_begin(reinterpret_cast<void*>(p), w, h);
 }
 
-JNIEXPORT jint JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwEnd(
-    JNIEnv* env, jclass, jlong p, jint view_w, jint view_h, jfloatArray md) {
+JNIEXPORT jint JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwEnd(JNIEnv* env, jclass, jlong p, jfloatArray md) {
   float m[12];
   const float* mp = nullptr;
   if (md && env->GetArrayLength(md) >= 12) {
     env->GetFloatArrayRegion(md, 0, 12, m);
     mp = m;
   }
-  return hw_end(reinterpret_cast<void*>(p), view_w, view_h, mp);
+  return hw_end(reinterpret_cast<void*>(p), mp);
 }
 
 JNIEXPORT jstring JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwStats(JNIEnv* env, jclass, jlong p) {
   return env->NewStringUTF(hw_stats(reinterpret_cast<void*>(p)).c_str());
-}
-
-JNIEXPORT void JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwHide(JNIEnv*, jclass, jlong p) {
-  hw_hide(reinterpret_cast<void*>(p));
 }
 
 JNIEXPORT void JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwDestroy(JNIEnv*, jclass, jlong p) {
