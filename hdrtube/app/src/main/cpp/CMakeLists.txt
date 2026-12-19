@@ -24,4 +24,4 @@ target_link_libraries(softdec PRIVATE
   "${NATIVE_PREFIX}/lib/libavcodec.a"
   "${NATIVE_PREFIX}/lib/libavutil.a"
   "${NATIVE_PREFIX}/lib/libdav1d.a"
-  log m GLESv3 android dl)
+  log m EGL GLESv3 android dl)

@@ -70,16 +70,19 @@ object NativeDecoder {
   // Direct presentation to the display hardware (10-bit RGB layer, see hwpresent.cc).
   const val HW_OK = 0
   const val HW_DROPPED = 1
-  /** Bit 0: Android 10+ APIs present; bit 1: 10-bit RGB display buffers supported. */
+  /** Bit 0: Android 10+ APIs present; bit 1: 10-bit RGB render targets the display can show. */
   @JvmStatic external fun nHwProbe(width: Int, height: Int): Int
-  @JvmStatic external fun nHwSurvey(): String
   @JvmStatic external fun nHwCreate(surface: android.view.Surface): Long
   @JvmStatic external fun nHwSetFrameRate(presenter: Long, fps: Float)
-  /** Converts a held picture to 10-bit RGB and shows it. HW_OK, HW_DROPPED (no free buffer) or < 0. */
-  @JvmStatic external fun nHwPresent(presenter: Long, handle: Long, viewW: Int, viewH: Int, dataspace: Int, metadata: FloatArray?): Int
+  /**
+   * GL thread, context current: binds a free 10-bit render target of width x height.
+   * HW_OK, HW_DROPPED (none free soon) or < 0. Draw the frame, then call [nHwEnd].
+   */
+  @JvmStatic external fun nHwBegin(presenter: Long, width: Int, height: Int): Int
+  /** Shows the frame drawn since [nHwBegin], letterboxed into the view. */
+  @JvmStatic external fun nHwEnd(presenter: Long, viewW: Int, viewH: Int, metadata: FloatArray?): Int
   @JvmStatic external fun nHwStats(presenter: Long): String
   @JvmStatic external fun nHwHide(presenter: Long)
-  @JvmStatic external fun nHwInfo(presenter: Long): String
   @JvmStatic external fun nHwDestroy(presenter: Long)
   @JvmStatic external fun nFlush(ctx: Long)
   @JvmStatic external fun nClose(ctx: Long)

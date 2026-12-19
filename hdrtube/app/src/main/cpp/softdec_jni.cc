@@ -300,10 +300,6 @@ JNIEXPORT jint JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwProbe(JNIEnv*, 
   return hw_probe(w, h);
 }
 
-JNIEXPORT jstring JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwSurvey(JNIEnv* env, jclass) {
-  return env->NewStringUTF(hw_survey().c_str());
-}
-
 JNIEXPORT jlong JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwCreate(JNIEnv* env, jclass, jobject surface) {
   ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
   if (!win) return 0;
@@ -316,24 +312,19 @@ JNIEXPORT void JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwSetFrameRate(JN
   hw_set_frame_rate(reinterpret_cast<void*>(p), fps);
 }
 
-JNIEXPORT jint JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwPresent(
-    JNIEnv* env, jclass, jlong p, jlong handle, jint view_w, jint view_h, jint dataspace, jfloatArray md) {
-  auto* held = reinterpret_cast<Held*>(handle);
-  if (!p || !held) return HW_ERROR;
-  HwFrame f;
-  for (int i = 0; i < 3; i++) {
-    f.planes[i] = held->planes[i];
-    f.row_len[i] = held->row_len[i];
-  }
-  f.width = held->width;
-  f.height = held->height;
+JNIEXPORT jint JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwBegin(JNIEnv*, jclass, jlong p, jint w, jint h) {
+  return hw_begin(reinterpret_cast<void*>(p), w, h);
+}
+
+JNIEXPORT jint JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwEnd(
+    JNIEnv* env, jclass, jlong p, jint view_w, jint view_h, jfloatArray md) {
   float m[12];
   const float* mp = nullptr;
   if (md && env->GetArrayLength(md) >= 12) {
     env->GetFloatArrayRegion(md, 0, 12, m);
     mp = m;
   }
-  return hw_present(reinterpret_cast<void*>(p), f, view_w, view_h, dataspace, mp);
+  return hw_end(reinterpret_cast<void*>(p), view_w, view_h, mp);
 }
 
 JNIEXPORT jstring JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwStats(JNIEnv* env, jclass, jlong p) {
@@ -342,10 +333,6 @@ JNIEXPORT jstring JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwStats(JNIEnv
 
 JNIEXPORT void JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwHide(JNIEnv*, jclass, jlong p) {
   hw_hide(reinterpret_cast<void*>(p));
-}
-
-JNIEXPORT jstring JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwInfo(JNIEnv* env, jclass, jlong p) {
-  return env->NewStringUTF(hw_info(reinterpret_cast<void*>(p)));
 }
 
 JNIEXPORT void JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwDestroy(JNIEnv*, jclass, jlong p) {
