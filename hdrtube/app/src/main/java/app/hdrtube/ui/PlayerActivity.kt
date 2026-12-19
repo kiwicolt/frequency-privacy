@@ -93,6 +93,10 @@ class PlayerActivity : ComponentActivity() {
     setContentView(R.layout.activity_player)
     prefs = Prefs(this)
     playerView = findViewById(R.id.player_view)
+    // No controls over the video when it starts, pauses or ends; a remote key brings them up.
+    playerView.controllerAutoShow = false
+    playerView.controllerHideOnTouch = true
+    playerView.hideController()
     hdrView = findViewById(R.id.hdr_view)
     sdrView = findViewById(R.id.sdr_view)
     stats = findViewById(R.id.stats)
@@ -264,7 +268,7 @@ class PlayerActivity : ComponentActivity() {
 
   /** Restarts playback with the other HDR codec; remembered as this device's preference. */
   private fun switchCodec(sel: Selection): Boolean {
-    if (codecSwitched || maxAllowedHeight != Int.MAX_VALUE) return false
+    if (codecSwitched || prefs.codecAutoSwitched || maxAllowedHeight != Int.MAX_VALUE) return false
     val d = details ?: return false
     val p = player ?: return false
     val other = when (prefs.codec) {
@@ -277,6 +281,7 @@ class PlayerActivity : ComponentActivity() {
     if (!alt.hdr || alt.video.last().codec == sel.video.last().codec || alt.video.last().height < current) return false
     codecSwitched = true
     prefs.codec = other
+    prefs.codecAutoSwitched = true
     val position = p.currentPosition
     android.util.Log.w("HDRTube", "switching codec to ${alt.video.last().codec}: " + buildStats().replace('\n', '|'))
     ui.removeCallbacks(watchdog)

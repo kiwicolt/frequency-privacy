@@ -54,6 +54,11 @@ class Prefs(context: Context) {
     get() = sp.getBoolean("use64BitDecoder", true)
     set(v) = sp.edit().putBoolean("use64BitDecoder", v).apply()
 
+  /** Set once playback has switched codec automatically, so it never flip-flops. */
+  var codecAutoSwitched: Boolean
+    get() = sp.getBoolean("codecAutoSwitched", false)
+    set(v) = sp.edit().putBoolean("codecAutoSwitched", v).apply()
+
   var showStats: Boolean
     get() = sp.getBoolean("showStats", false)
     set(v) = sp.edit().putBoolean("showStats", v).apply()

@@ -41,7 +41,7 @@ class SettingsActivity : ComponentActivity() {
     row("Codec", prefs.codec.label,
       "VP9 Profile 2 is cheaper to decode; AV1 looks better at the same bitrate but costs more CPU.") {
       val v = CodecPreference.values()
-      prefs.codec = v[(prefs.codec.ordinal + 1) % v.size]
+      prefs.codec = v[(prefs.codec.ordinal + 1) % v.size]; prefs.codecAutoSwitched = true
     }
     row("Video output", when (prefs.output) {
       HdrVideoView.OutputPreference.AUTO -> "Auto (HDR10 if the TV supports it)"
