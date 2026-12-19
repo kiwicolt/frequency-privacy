@@ -413,7 +413,10 @@ private class VideoAdapter(val onClick: (VideoItem) -> Unit, val onMenu: (VideoI
     // Holding OK on a TV remote is a long click; Menu works too.
     h.root.setOnLongClickListener { onMenu(v); true }
     h.root.setOnKeyListener { _, code, e ->
-      if (code == KeyEvent.KEYCODE_MENU && e.action == KeyEvent.ACTION_UP) { onMenu(v); true } else false
+      if (code != KeyEvent.KEYCODE_MENU) return@setOnKeyListener false
+      // Take the whole press, or the activity's own Menu handling gets the up.
+      if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) onMenu(v)
+      true
     }
   }
 

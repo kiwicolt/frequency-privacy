@@ -84,7 +84,6 @@ object ChannelRss {
   private val PUBLISHED = Regex("<published>([^<]+)</published>")
   private val AUTHOR = Regex("<author>\\s*<name>([^<]*)</name>")
   private val LINK = Regex("<link rel=\"alternate\" href=\"([^\"]+)\"")
-  private val THUMB = Regex("<media:thumbnail url=\"([^\"]+)\"")
   private val VIEWS = Regex("<media:statistics views=\"(\\d+)\"")
 
   /** YouTube's feed server answers 5xx now and then; a retry usually works. */
@@ -125,7 +124,9 @@ object ChannelRss {
           title = FEED_TITLE.find(body)?.groupValues?.get(1)?.let(::unescape).orEmpty(),
           channel = AUTHOR.find(body)?.groupValues?.get(1)?.let(::unescape).orEmpty(),
           durationSec = 0,
-          thumbnailUrl = THUMB.find(body)?.groupValues?.get(1),
+          // The feed's own thumbnail is 4:3 with black bars; recent uploads
+          // all have the 16:9 one.
+          thumbnailUrl = "https://i.ytimg.com/vi/$id/hq720.jpg",
           views = VIEWS.find(body)?.groupValues?.get(1)?.toLongOrNull() ?: 0L,
           isLive = false,
           channelUrl = channelId?.let { "https://www.youtube.com/channel/$it" },
@@ -152,7 +153,7 @@ object VideoLookup {
       .header("User-Agent", Http.BROWSER_UA)
       .build()
     Http.client.newCall(req).execute().use { resp ->
-      val thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+      val thumb = "https://i.ytimg.com/vi/$id/mqdefault.jpg" // 16:9, exists for every video
       // 401: the uploader turned embedding off; the video still exists and plays.
       if (resp.code == 401) return VideoItem(id, "YouTube video $id", "", 0, thumb, 0, false)
       if (!resp.isSuccessful) return null // deleted or private
@@ -162,7 +163,7 @@ object VideoLookup {
         title = json.getString("title", ""),
         channel = json.getString("author_name", ""),
         durationSec = 0,
-        thumbnailUrl = json.getString("thumbnail_url") ?: thumb,
+        thumbnailUrl = thumb,
         views = 0,
         isLive = false,
         channelUrl = json.getString("author_url"),
