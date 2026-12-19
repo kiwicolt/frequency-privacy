@@ -38,10 +38,13 @@ class SettingsActivity : ComponentActivity() {
       val opts = listOf(720, 1080, 1440, 2160)
       prefs.maxHeight = opts[(opts.indexOf(prefs.maxHeight) + 1) % opts.size]
     }
-    row("Codec", prefs.codec.label,
-      "VP9 Profile 2 is cheaper to decode; AV1 looks better at the same bitrate but costs more CPU.") {
+    row("Codec",
+      if (prefs.codec == CodecPreference.AUTO)
+        "Automatic: ${if (prefs.effectiveCodec == CodecPreference.VP9_FIRST) "VP9" else "AV1"} on this device"
+      else prefs.codec.label,
+      "Which is faster depends on the CPU: on a Shield TV (Cortex-A57) VP9 decodes ~30% faster; on newer chips AV1 does.") {
       val v = CodecPreference.values()
-      prefs.codec = v[(prefs.codec.ordinal + 1) % v.size]; prefs.codecAutoSwitched = true
+      prefs.codec = v[(prefs.codec.ordinal + 1) % v.size]
     }
     row("Video output", when (prefs.output) {
       HdrVideoView.OutputPreference.AUTO -> "Auto (HDR10 if the TV supports it)"

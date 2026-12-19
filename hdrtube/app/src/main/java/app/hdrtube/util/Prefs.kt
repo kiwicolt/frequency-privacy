@@ -5,10 +5,9 @@ import android.content.SharedPreferences
 import app.hdrtube.render.HdrVideoView
 
 enum class CodecPreference(val label: String) {
-  // Order matters only for display; AV1 is the default. Measured with the
-  // app's own decoders: on real YouTube 1080p60 HDR streams dav1d needs about
-  // half the CPU per frame that ffvp9 does, and 1.6x less on ARM cores.
-  AV1_FIRST("AV1 first (fastest to decode)"),
+  /** Picks per CPU: see [CpuInfo.prefersVp9]. */
+  AUTO("Automatic (fastest for this device)"),
+  AV1_FIRST("AV1 first"),
   VP9_FIRST("VP9 first"),
   VP9_ONLY("VP9 only"),
   AV1_ONLY("AV1 only"),
@@ -22,10 +21,15 @@ class Prefs(context: Context) {
     get() = sp.getInt("maxHeight", 1080)
     set(v) = sp.edit().putInt("maxHeight", v).apply()
 
+  // New key: earlier builds could store an automatically chosen codec here.
   var codec: CodecPreference
-    get() = runCatching { CodecPreference.valueOf(sp.getString("codec", null) ?: "") }
-      .getOrDefault(CodecPreference.AV1_FIRST)
-    set(v) = sp.edit().putString("codec", v.name).apply()
+    get() = runCatching { CodecPreference.valueOf(sp.getString("codecPref", null) ?: "") }
+      .getOrDefault(CodecPreference.AUTO)
+    set(v) = sp.edit().putString("codecPref", v.name).apply()
+
+  /** [codec] with AUTO resolved for this device. */
+  val effectiveCodec: CodecPreference
+    get() = codec.let { if (it == CodecPreference.AUTO) CpuInfo.autoCodec() else it }
 
   var output: HdrVideoView.OutputPreference
     get() = runCatching { HdrVideoView.OutputPreference.valueOf(sp.getString("output", null) ?: "") }
@@ -54,12 +58,31 @@ class Prefs(context: Context) {
     get() = sp.getBoolean("use64BitDecoder", true)
     set(v) = sp.edit().putBoolean("use64BitDecoder", v).apply()
 
-  /** Set once playback has switched codec automatically, so it never flip-flops. */
-  var codecAutoSwitched: Boolean
-    get() = sp.getBoolean("codecAutoSwitched", false)
-    set(v) = sp.edit().putBoolean("codecAutoSwitched", v).apply()
-
   var showStats: Boolean
     get() = sp.getBoolean("statsOverlay", false)
     set(v) = sp.edit().putBoolean("statsOverlay", v).apply()
+}
+
+/** CPU facts that decide which software decoder is faster. */
+object CpuInfo {
+  /**
+   * ARM part numbers of older cores where ffvp9 beats dav1d. Measured on a
+   * Shield TV 2019 (Cortex-A57, part 0xd07), real YouTube 1080p60 HDR, 4 threads:
+   * VP9 98 fps vs AV1 74 fps. On newer cores (e.g. Neoverse N2) AV1 is ~1.6x
+   * faster, so they keep AV1.
+   */
+  private val VP9_FASTER_PARTS = setOf(0xd03 /* A53 */, 0xd04 /* A35 */, 0xd07 /* A57 */)
+
+  val cpuParts: Set<Int> by lazy {
+    runCatching {
+      java.io.File("/proc/cpuinfo").readLines()
+        .filter { it.startsWith("CPU part") }
+        .mapNotNull { it.substringAfter(':').trim().removePrefix("0x").toIntOrNull(16) }
+        .toSet()
+    }.getOrDefault(emptySet())
+  }
+
+  fun autoCodec(): CodecPreference =
+    if (cpuParts.isNotEmpty() && cpuParts.all { it in VP9_FASTER_PARTS }) CodecPreference.VP9_FIRST
+    else CodecPreference.AV1_FIRST
 }

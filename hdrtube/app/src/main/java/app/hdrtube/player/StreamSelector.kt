@@ -18,11 +18,12 @@ object StreamSelector {
     val audio = pickAudio(d.audio)
     val hdr = d.hdrVideo.filter { it.codec == VideoCodec.VP9 || it.codec == VideoCodec.AV1 }
     if (hdr.isNotEmpty()) {
-      val order = when (codecPref) {
+      val order = when (if (codecPref == CodecPreference.AUTO) app.hdrtube.util.CpuInfo.autoCodec() else codecPref) {
         CodecPreference.VP9_FIRST -> listOf(VideoCodec.VP9, VideoCodec.AV1)
         CodecPreference.AV1_FIRST -> listOf(VideoCodec.AV1, VideoCodec.VP9)
         CodecPreference.VP9_ONLY -> listOf(VideoCodec.VP9)
         CodecPreference.AV1_ONLY -> listOf(VideoCodec.AV1)
+        CodecPreference.AUTO -> listOf(VideoCodec.AV1, VideoCodec.VP9)
       }
       for (codec in order) {
         val reps = ladder(hdr.filter { it.codec == codec }, maxHeight)
