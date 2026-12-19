@@ -12,6 +12,13 @@ import java.util.concurrent.SynchronousQueue
 data class DecoderConfig(
   val threads: Int = Runtime.getRuntime().availableProcessors(),
   /**
+   * FFmpeg VP9 frame threads. More frames in flight than cores fills the
+   * stalls where a frame waits on its reference: on a Shield TV (4 cores),
+   * the heaviest 10 s of a demanding 1080p60 HDR clip decoded at 66 fps with
+   * 4 threads, 76 with 6 and 78 with 8.
+   */
+  val vp9Threads: Int = (2 * Runtime.getRuntime().availableProcessors()).coerceIn(4, 8),
+  /**
    * dav1d's frame pipeline depth (frames decoded in parallel). dav1d's own
    * default for 4 threads is 2; one frame per thread measured 32-39% faster
    * on ARM cores, at the cost of a few frames of latency and memory.
@@ -116,12 +123,13 @@ class SoftHdrDecoder(
     // workers at DISPLAY priority: above ordinary app work, below audio and
     // below the GL render thread (URGENT_DISPLAY), so presenting a decoded
     // frame on time is never starved by decoding the next ones.
+    val openThreads = if (codec == NativeDecoder.CODEC_VP9) config.vp9Threads else config.threads
     val opened = SynchronousQueue<Long>()
     thread = Thread({
       runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
       var c = 0L
       if (config.helperPath != null) {
-        c = NativeDecoder.nOpen(codec, config.threads, config.av1MaxFrameDelay, config.av1FilmGrain,
+        c = NativeDecoder.nOpen(codec, openThreads, config.av1MaxFrameDelay, config.av1FilmGrain,
           config.skipFilters, config.helperPath)
         if (c == 0L) {
           helperError = NativeDecoder.nOpenError()
@@ -129,7 +137,7 @@ class SoftHdrDecoder(
         }
       }
       if (c == 0L) {
-        c = NativeDecoder.nOpen(codec, config.threads, config.av1MaxFrameDelay, config.av1FilmGrain,
+        c = NativeDecoder.nOpen(codec, openThreads, config.av1MaxFrameDelay, config.av1FilmGrain,
           config.skipFilters, null)
       }
       ctx = c

@@ -165,6 +165,7 @@ class PlayerActivity : ComponentActivity() {
     val threads = prefs.threads.takeIf { it > 0 } ?: Runtime.getRuntime().availableProcessors()
     val config = DecoderConfig(
       threads = threads,
+      vp9Threads = prefs.threads.takeIf { it > 0 } ?: DecoderConfig().vp9Threads,
       av1MaxFrameDelay = threads.coerceIn(1, 8),
       av1FilmGrain = prefs.filmGrain,
       helperPath = if (prefs.use64BitDecoder) DecoderHelper.pathIfUseful(this) else null,
@@ -233,6 +234,50 @@ class PlayerActivity : ComponentActivity() {
     p.playWhenReady = true
     ui.post(statsTick)
     ui.postDelayed(watchdog, 8_000)
+    if (hdr) ui.post(pacer)
+  }
+
+  // Elastic pacing. In a heavy scene the software decoder can run a few per
+  // cent under real time. Dropping frames doesn't help (each one is decoded
+  // anyway) and changing resolution causes a visible hitch, so instead the
+  // playback clock slows by 3-6% (audio is time-stretched, pitch unchanged)
+  // until the decoder is ahead again. Every frame is shown, at full resolution.
+  private var paceLevel = 0
+  private var paceChangedAt = 0L
+  private var paceMinSince = 0L
+
+  private val pacer = object : Runnable {
+    override fun run() {
+      val p = player
+      val r = hdrRenderer
+      if (p != null && r != null && p.isPlaying) {
+        val lagMs = -r.lastEarlyUs / 1000
+        val ahead = r.queuedAhead
+        val now = android.os.SystemClock.elapsedRealtime()
+        val target = when {
+          lagMs > 15 || ahead <= 1 -> minOf(paceLevel + 1, PACES.lastIndex)
+          ahead >= 8 && lagMs < 0 -> maxOf(paceLevel - 1, 0)
+          else -> paceLevel
+        }
+        // React quickly when falling behind, return to normal speed slowly.
+        val dwell = if (target > paceLevel) 1_000L else 3_000L
+        if (target != paceLevel && now - paceChangedAt >= dwell) {
+          paceLevel = target
+          paceChangedAt = now
+          p.setPlaybackSpeed(PACES[paceLevel])
+          android.util.Log.i("HDRTube", "pace ${(PACES[paceLevel] * 100).toInt()}% (lag ${lagMs}ms, ahead $ahead)")
+        }
+        paceMinSince = if (paceLevel == PACES.lastIndex) (if (paceMinSince == 0L) now else paceMinSince) else 0L
+      }
+      ui.postDelayed(this, 250)
+    }
+  }
+
+  private fun resetPace() {
+    paceLevel = 0
+    paceChangedAt = android.os.SystemClock.elapsedRealtime()
+    paceMinSince = 0L
+    player?.setPlaybackSpeed(1f)
   }
 
   /** Steps the resolution down if the CPU cannot keep up (sustained frame drops). */
@@ -271,9 +316,13 @@ class PlayerActivity : ComponentActivity() {
           badWindows = 0
           calmWindows = 0
           downgrade(sel.video)
+        } else if (paceMinSince > 0 && wallMs - paceMinSince > 45_000) {
+          // Slowed to the limit for 45 s: this size is too heavy for this video.
+          calmWindows = 0
+          downgrade(sel.video)
         } else {
           if (dropPct <= 12) badWindows = 0
-          calmWindows = if (dropPct <= 2 && total > 60) calmWindows + 1 else 0
+          calmWindows = if (dropPct <= 2 && total > 60 && paceLevel == 0) calmWindows + 1 else 0
           maybeUpgrade(sel.video, cpuFrac)
         }
       }
@@ -298,6 +347,7 @@ class PlayerActivity : ComponentActivity() {
     lastUpgradeAt = now
     calmWindows = 0
     skipWatchdogWindow = true
+    resetPace()
     p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
       .setMaxVideoSize(Int.MAX_VALUE, if (maxAllowedHeight == Int.MAX_VALUE) prefs.maxHeight else next.height)
       .build()
@@ -315,6 +365,7 @@ class PlayerActivity : ComponentActivity() {
     lastDowngradeAt = now
     maxAllowedHeight = lower.height
     skipWatchdogWindow = true
+    resetPace()
     p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
       .setMaxVideoSize(Int.MAX_VALUE, lower.height)
       .build()
@@ -358,6 +409,10 @@ class PlayerActivity : ComponentActivity() {
       sb.append("EGL PQ: ").append(s.eglPq).append(", SMPTE2086: ").append(s.eglMetadata)
         .append(", display HDR10: ").append(hdrView.displaySupportsHdr10).append('\n')
       s.error?.let { sb.append("Note: ").append(it).append('\n') }
+    }
+    if (hdrRenderer != null) {
+      sb.append(String.format(Locale.US, "Pace %d%%, decoder ahead %d frames\n",
+        (PACES[paceLevel] * 100).toInt(), hdrRenderer?.queuedAhead ?: 0))
     }
     sb.append(String.format(Locale.US, "Buffer %.1fs  Max height %s\n",
       (p.bufferedPosition - p.currentPosition) / 1000.0,
@@ -406,3 +461,5 @@ class PlayerActivity : ComponentActivity() {
     if (::hdrView.isInitialized) hdrView.release()
   }
 }
+
+private val PACES = floatArrayOf(1f, 0.97f, 0.94f)

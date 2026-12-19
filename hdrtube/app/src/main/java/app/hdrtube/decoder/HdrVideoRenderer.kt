@@ -38,6 +38,23 @@ class HdrVideoRenderer(
 
   override fun getName() = "HdrVideoRenderer"
 
+  /** Decoded frames waiting for display (how far the decoder is ahead). */
+  val queuedAhead: Int get() = decoder?.queuedOutputCount ?: 0
+
+  /** How early (positive) or late (negative) the next frame is, in µs. */
+  @Volatile var lastEarlyUs = 0L
+    private set
+
+  // Media3 drops any frame more than 30 ms late. Dropping a frame we already
+  // decoded saves no decoding, so a decoder running just under real time
+  // would show almost nothing. Showing slightly late frames (the player's
+  // pacing then slows the clock a little, see PlayerActivity) keeps motion
+  // smooth; frames are only dropped once well behind.
+  override fun shouldDropOutputBuffer(earlyUs: Long, elapsedRealtimeUs: Long): Boolean {
+    lastEarlyUs = earlyUs
+    return earlyUs < -LATE_DROP_US
+  }
+
   // Start-up cushion. Playback normally starts as soon as one frame is ready,
   // so a software decoder starts behind the clock and drops frames until it
   // catches up, which at 1080p60 on a Shield TV it may never do. Holding
@@ -194,5 +211,6 @@ data class CodecString(val bitDepth: Int, val transfer: Transfer?, val bt2020: B
   }
 }
 
+private const val LATE_DROP_US = 60_000L
 private const val CUSHION_FRAMES = 10
 private const val CUSHION_MAX_WAIT_MS = 3000L
