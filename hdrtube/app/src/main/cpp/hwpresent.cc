@@ -204,9 +204,14 @@ struct Presenter {
       LOGW("eglCreateImageKHR failed: 0x%x", eglGetError());
       return nullptr;
     }
+    // Don't disturb the caller's texture bindings (the frame's planes are
+    // bound on units 0-2, and the active unit is one of them).
+    GLint prev_tex = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
     glGenTextures(1, &t->tex);
     glBindTexture(GL_TEXTURE_2D, t->tex);
     a.gl_image_target(GL_TEXTURE_2D, (GLeglImageOES)t->image);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
     glGenFramebuffers(1, &t->fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, 0);
