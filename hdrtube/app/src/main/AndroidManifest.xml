@@ -14,6 +14,9 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.HdrTube">
 
+        <!-- Lets simpleperf profile the decoder from adb shell; grants no debugging access. -->
+        <profileable android:shell="true" />
+
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
