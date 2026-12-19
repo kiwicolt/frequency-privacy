@@ -315,6 +315,8 @@ class PlayerActivity : ComponentActivity() {
         val dropPct = if (total > 0) dDropped * 100 / total else 0
         renderedAtLastCheck = rendered
         droppedAtLastCheck = droppedFrames
+        android.util.Log.i("HDRTube", String.format(Locale.US, "window: %d rendered, %d dropped, cpu %.0f%%, pace %d%%, %dp",
+          dRendered, dDropped, cpuFrac * 100, (PACES[paceLevel] * 100).toInt(), p.videoFormat?.height ?: 0))
         if (skipWatchdogWindow) {
           skipWatchdogWindow = false
         } else if (total > 60 && (dropPct > 25 || (dropPct > 12 && ++badWindows >= 2))) {
