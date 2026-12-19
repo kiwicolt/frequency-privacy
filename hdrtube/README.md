@@ -77,7 +77,7 @@ subscriptions are kept.
 
 - **Search**: tick *HDR only* to show only HDR videos. There's also an **HDR
   showcase** row and YouTube's trending lists. **Open URL / ID** plays a link.
-- **Hold OK on a video** (or press Menu) to see more from that channel or to
+- **Hold OK on a video** to see more from that channel or to
   subscribe to it.
 - **In the player**: the remote works as you'd expect. **Menu** or **Info**
   shows a stats panel with the resolution, codec, dropped frames and whether
