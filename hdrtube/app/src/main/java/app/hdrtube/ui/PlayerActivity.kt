@@ -167,7 +167,7 @@ class PlayerActivity : ComponentActivity() {
     val threads = prefs.threads.takeIf { it > 0 } ?: Runtime.getRuntime().availableProcessors()
     val config = DecoderConfig(
       threads = threads,
-      vp9Threads = prefs.threads.takeIf { it > 0 } ?: DecoderConfig().vp9Threads,
+      vp9Threads = (2 * threads).coerceIn(4, 8),
       av1MaxFrameDelay = threads.coerceIn(1, 8),
       av1FilmGrain = prefs.filmGrain,
       helperPath = if (prefs.use64BitDecoder) DecoderHelper.pathIfUseful(this) else null,

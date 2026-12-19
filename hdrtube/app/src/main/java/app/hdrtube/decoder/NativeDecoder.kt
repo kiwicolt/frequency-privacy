@@ -77,6 +77,7 @@ object NativeDecoder {
   @JvmStatic external fun nHwSetFrameRate(presenter: Long, fps: Float)
   /** Converts a held picture to 10-bit RGB and shows it. HW_OK, HW_DROPPED (no free buffer) or < 0. */
   @JvmStatic external fun nHwPresent(presenter: Long, handle: Long, viewW: Int, viewH: Int, dataspace: Int, metadata: FloatArray?): Int
+  @JvmStatic external fun nHwStats(presenter: Long): String
   @JvmStatic external fun nHwHide(presenter: Long)
   @JvmStatic external fun nHwInfo(presenter: Long): String
   @JvmStatic external fun nHwDestroy(presenter: Long)

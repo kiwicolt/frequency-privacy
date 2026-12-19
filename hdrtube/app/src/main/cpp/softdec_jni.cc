@@ -336,6 +336,10 @@ JNIEXPORT jint JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwPresent(
   return hw_present(reinterpret_cast<void*>(p), f, view_w, view_h, dataspace, mp);
 }
 
+JNIEXPORT jstring JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwStats(JNIEnv* env, jclass, jlong p) {
+  return env->NewStringUTF(hw_stats(reinterpret_cast<void*>(p)).c_str());
+}
+
 JNIEXPORT void JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwHide(JNIEnv*, jclass, jlong p) {
   hw_hide(reinterpret_cast<void*>(p));
 }

@@ -146,6 +146,12 @@ uint64_t pick_usage(int w, int h) {
 }
 constexpr int kSlots = 5;
 
+int64_t mono_ns() {
+  timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
 // Waits for and closes a sync fence. Returns false on timeout.
 bool wait_fence(int fd, int timeout_ms) {
   if (fd < 0) return true;
@@ -317,6 +323,8 @@ struct Presenter {
   int64_t frames = 0, drops = 0;
   std::string info;
   std::vector<uint16_t> scratch;
+  // Time per step since the last hw_stats(), ns.
+  int64_t t_slot = 0, t_fence = 0, t_lock = 0, t_conv = 0, t_unlock = 0, t_apply = 0, n = 0;
 
   bool allocate(int w, int h) {
     std::lock_guard<std::mutex> lk(st->mu);
@@ -437,7 +445,10 @@ int hw_present(void* handle, const HwFrame& f, int view_w, int view_h, int datas
   if (f.width != p->st->width || f.height != p->st->height) {
     if (!p->allocate(f.width, f.height)) return HW_ERROR;
   }
+  int64_t t0 = mono_ns();
   int k = p->free_slot();
+  int64_t t1 = mono_ns();
+  p->t_slot += t1 - t0;
   if (k < 0) {
     p->drops++;
     return HW_DROPPED;
@@ -453,6 +464,8 @@ int hw_present(void* handle, const HwFrame& f, int view_w, int view_h, int datas
     p->drops++;
     return HW_DROPPED;
   }
+  int64_t t2 = mono_ns();
+  p->t_fence += t2 - t1;
 
   AHardwareBuffer_Planes planes = {};
   int r = a.hb_lock_planes(slot.hb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &planes);
@@ -468,13 +481,19 @@ int hw_present(void* handle, const HwFrame& f, int view_w, int view_h, int datas
     p->info = buf;
     LOGI("%s", buf);
   }
+  int64_t t3 = mono_ns();
+  p->t_lock += t3 - t2;
   // The caller passes the YUV dataspace: its range picks the coefficients.
   const bool limited = dataspace == kDataspaceYuvPqLimited;
   conv_rgb((uint8_t*)planes.planes[0].data, planes.planes[0].rowStride, f,
            limited ? kLimited : kFull, p->scratch.data());
   dataspace = kDataspaceRgbPq;
+  int64_t t4 = mono_ns();
+  p->t_conv += t4 - t3;
   int32_t acquire = -1;
   a.hb_unlock(slot.hb, &acquire);
+  int64_t t5 = mono_ns();
+  p->t_unlock += t5 - t4;
 
   STx* t = a.tx_create();
   SC* sc = p->st->sc;
@@ -516,7 +535,21 @@ int hw_present(void* handle, const HwFrame& f, int view_w, int view_h, int datas
   a.tx_delete(t);
   p->last = k;
   p->frames++;
+  p->t_apply += mono_ns() - t5;
+  p->n++;
   return HW_OK;
+}
+
+std::string hw_stats(void* handle) {
+  auto* p = static_cast<Presenter*>(handle);
+  if (!p || !p->n) return "";
+  char buf[200];
+  const double n = (double)p->n * 1e6;
+  snprintf(buf, sizeof buf, "direct ms/frame: slot %.2f fence %.2f lock %.2f convert %.2f unlock %.2f apply %.2f (%lld frames, %lld dropped)",
+           p->t_slot / n, p->t_fence / n, p->t_lock / n, p->t_conv / n, p->t_unlock / n, p->t_apply / n,
+           (long long)p->n, (long long)p->drops);
+  p->t_slot = p->t_fence = p->t_lock = p->t_conv = p->t_unlock = p->t_apply = p->n = 0;
+  return buf;
 }
 
 void hw_hide(void* handle) {

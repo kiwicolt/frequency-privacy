@@ -24,6 +24,8 @@ void hw_set_frame_rate(void* presenter, float fps);
 // md: SMPTE 2086 primaries/white (8 floats), max/min luminance, MaxCLL, MaxFALL; or null.
 int hw_present(void* presenter, const HwFrame& frame, int view_w, int view_h, int dataspace,
                const float* md);
+// Per-step timings since the last call.
+std::string hw_stats(void* presenter);
 void hw_hide(void* presenter);
 const char* hw_info(void* presenter);
 void hw_destroy(void* presenter);

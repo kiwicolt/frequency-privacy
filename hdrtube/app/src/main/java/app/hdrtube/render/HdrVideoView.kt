@@ -237,6 +237,7 @@ class HdrVideoView @JvmOverloads constructor(
     directTransfer = frame.transfer
     directInfo = info
     if (directFrames == 1L) Log.i(TAG, "direct display path active: " + NativeDecoder.nHwInfo(p))
+    if (directFrames % 300 == 0L) Log.i(TAG, NativeDecoder.nHwStats(p))
     return true
   }
 
