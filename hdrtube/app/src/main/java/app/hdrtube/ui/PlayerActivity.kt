@@ -231,47 +231,96 @@ class PlayerActivity : ComponentActivity() {
     p.setMediaSource(source)
     p.prepare()
     p.playWhenReady = true
-    if (sel != null) toast("${d.title}\n${sel.reason}")
     ui.post(statsTick)
     ui.postDelayed(watchdog, 8_000)
   }
 
   /** Steps the resolution down if the CPU cannot keep up (sustained frame drops). */
+  // Adaptive resolution driven by the CPU, not the network: step down when
+  // frames drop, step back up when the CPU has room again. Each failed step
+  // up doubles the wait before the next try, so a heavy video settles.
+  private var lastCpuMs = 0L
+  private var lastWallMs = 0L
+  private var calmWindows = 0
+  private var lastDowngradeAt = 0L
+  private var lastUpgradeAt = 0L
+  private var upgradeBackoffMs = 20_000L
+
   private val watchdog = object : Runnable {
     override fun run() {
       val p = player ?: return
       val sel = selection
       val counters = p.videoDecoderCounters
+      val cpuMs = android.os.Process.getElapsedCpuTime()
+      val wallMs = android.os.SystemClock.elapsedRealtime()
+      val cpuFrac = if (lastWallMs > 0) (cpuMs - lastCpuMs).toDouble() /
+        ((wallMs - lastWallMs) * Runtime.getRuntime().availableProcessors()) else 1.0
+      lastCpuMs = cpuMs
+      lastWallMs = wallMs
       if (sel != null && sel.hdr && prefs.autoDowngrade && counters != null && p.isPlaying) {
         val rendered = counters.renderedOutputBufferCount.toLong()
         val dRendered = rendered - renderedAtLastCheck
         val dDropped = droppedFrames - droppedAtLastCheck
         val total = dRendered + dDropped
-        if (skipWatchdogWindow) skipWatchdogWindow = false
-        else if (total > 60 && dDropped * 100 / total > 12 && ++badWindows >= 2) {
-          badWindows = 0
-          downgrade(sel.video)
-        }
-        if (total > 60 && dDropped * 100 / total <= 12) badWindows = 0
+        val dropPct = if (total > 0) dDropped * 100 / total else 0
         renderedAtLastCheck = rendered
         droppedAtLastCheck = droppedFrames
+        if (skipWatchdogWindow) {
+          skipWatchdogWindow = false
+        } else if (total > 60 && (dropPct > 25 || (dropPct > 12 && ++badWindows >= 2))) {
+          badWindows = 0
+          calmWindows = 0
+          downgrade(sel.video)
+        } else {
+          if (dropPct <= 12) badWindows = 0
+          calmWindows = if (dropPct <= 2 && total > 60) calmWindows + 1 else 0
+          maybeUpgrade(sel.video, cpuFrac)
+        }
       }
       ui.postDelayed(this, 5_000)
     }
+  }
+
+  private fun maybeUpgrade(reps: List<AdaptiveFormat>, cpuFrac: Double) {
+    val p = player ?: return
+    if (maxAllowedHeight == Int.MAX_VALUE || calmWindows < 2) return
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (now - lastDowngradeAt < upgradeBackoffMs) return
+    val current = reps.filter { it.height <= maxAllowedHeight }.maxByOrNull { it.height } ?: return
+    val next = reps.filter { it.height > current.height }.minByOrNull { it.height } ?: return
+    // Predict the load at the next size: overhead (~10% of the CPU) stays,
+    // decoding scales with pixels.
+    val ratio = (next.width.toDouble() * next.height) / (current.width.toDouble() * current.height)
+    val predicted = 0.10 + ratio * (cpuFrac - 0.10).coerceAtLeast(0.0)
+    if (predicted > 0.85) return
+    val top = reps.maxOf { it.height }
+    maxAllowedHeight = if (next.height >= top) Int.MAX_VALUE else next.height
+    lastUpgradeAt = now
+    calmWindows = 0
+    skipWatchdogWindow = true
+    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+      .setMaxVideoSize(Int.MAX_VALUE, if (maxAllowedHeight == Int.MAX_VALUE) prefs.maxHeight else next.height)
+      .build()
+    android.util.Log.i("HDRTube", String.format(java.util.Locale.US,
+      "auto-upgrade %dp -> %dp (CPU %.0f%%, predicted %.0f%%)", current.height, next.height, cpuFrac * 100, predicted * 100))
   }
 
   private fun downgrade(reps: List<AdaptiveFormat>) {
     val p = player ?: return
     val current = p.videoFormat?.height ?: return
     val lower = reps.filter { it.height < current }.maxByOrNull { it.height } ?: return
+    val now = android.os.SystemClock.elapsedRealtime()
+    // Dropping again soon after stepping up: that size is too heavy here; wait longer next time.
+    upgradeBackoffMs = if (lastUpgradeAt > 0 && now - lastUpgradeAt < 60_000) minOf(upgradeBackoffMs * 2, 600_000L) else 20_000L
+    lastDowngradeAt = now
     maxAllowedHeight = lower.height
     skipWatchdogWindow = true
     p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
       .setMaxVideoSize(Int.MAX_VALUE, lower.height)
       .build()
-    toast("CPU can't keep up at ${current}p; dropping to ${lower.height}p")
-    android.util.Log.w("HDRTube", "auto-downgrade ${current}p -> ${lower.height}p: " + buildStats().replace('\n', '|'))
+    android.util.Log.w("HDRTube", "auto-downgrade ${current}p -> ${lower.height}p (retry in ${upgradeBackoffMs / 1000}s): " + buildStats().replace('\n', '|'))
   }
+
 
   private var statsLogTick = 0
   private val statsTick = object : Runnable {
