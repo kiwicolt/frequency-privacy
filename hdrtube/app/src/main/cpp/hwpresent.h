@@ -14,7 +14,7 @@ struct HwFrame {
   int width, height;
 };
 
-// Bit 0: the platform has the APIs (Android 10+). Bit 1: P010 buffers usable
+// Bit 0: the platform has the APIs (Android 10+). Bit 1: 10-bit RGB buffers usable
 // by the display hardware can be allocated.
 int hw_probe(int width, int height);
 // Which display buffer formats/usages this device supports, for diagnostics.

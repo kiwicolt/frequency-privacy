@@ -58,7 +58,7 @@ class HdrVideoView @JvmOverloads constructor(
 
   var outputPreference = OutputPreference.AUTO
   /**
-   * Show PQ frames as a P010 layer composed by the display hardware instead of
+   * Show PQ frames as a 10-bit RGB layer composed by the display hardware instead of
    * rendering them with the GPU (see hwpresent.cc). Set before [configureFor].
    */
   var preferDirect = false
@@ -245,7 +245,7 @@ class HdrVideoView @JvmOverloads constructor(
       hdrSurface = true,
       eglPq = true,
       eglMetadata = true,
-      surfaceFormat = "P010 layer / BT2020_PQ (display hardware)",
+      surfaceFormat = "RGBA_1010102 layer / BT2020_PQ (display hardware)",
       renderedFrames = directFrames,
       droppedBeforeRender = droppedBeforeRender + directDropped,
       lastUploadMs = directUploadMs,

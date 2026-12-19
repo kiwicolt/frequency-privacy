@@ -6,7 +6,8 @@
 // bus, and that traffic measurably slows the decoder (it is memory-bound).
 //
 // This path does what a hardware video decoder does instead: the frame is
-// written once, as 10-bit P010 YUV (3 bytes/pixel), into a buffer that is
+// written once, as 10-bit RGB (4 bytes/pixel; this gralloc has no 10-bit
+// YUV display format), into a buffer that is
 // handed to SurfaceFlinger as its own layer (an ASurfaceControl child of the
 // SurfaceView) with dataspace BT2020 PQ and the HDR10 metadata. The display
 // hardware converts to RGB, scales and outputs HDR10.
@@ -33,6 +34,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "hwpresent.h"
 
@@ -121,17 +123,28 @@ const Api& api() {
   return a;
 }
 
-constexpr uint32_t kFormatP010 = 0x36;  // AHARDWAREBUFFER_FORMAT_YCbCr_P010
-constexpr uint64_t kUsage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
-                            AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-                            AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
-constexpr int kSlots = 5;
+constexpr uint32_t kFormat = AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM;
+// GPU sampling lets SurfaceFlinger compose the layer itself if the display
+// hardware declines it; not every device allows it together with overlay.
+constexpr uint64_t kUsageFull = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+                                AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                                AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
+constexpr uint64_t kUsageMin = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+                               AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
+// ADATASPACE_BT2020_PQ: STANDARD_BT2020 | TRANSFER_ST2084 | RANGE_FULL (RGB is full range).
+constexpr int kDataspaceRgbPq = 163971072;
+constexpr int kDataspaceYuvPqLimited = 298188800;
 
-int64_t now_ns() {
-  timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+uint64_t pick_usage(int w, int h) {
+  AHardwareBuffer_Desc d = {};
+  d.width = (uint32_t)w; d.height = (uint32_t)h; d.layers = 1; d.format = kFormat;
+  d.usage = kUsageFull;
+  if (api().hb_is_supported(&d)) return kUsageFull;
+  d.usage = kUsageMin;
+  if (api().hb_is_supported(&d)) return kUsageMin;
+  return 0;
 }
+constexpr int kSlots = 5;
 
 // Waits for and closes a sync fence. Returns false on timeout.
 bool wait_fence(int fd, int timeout_ms) {
@@ -143,56 +156,105 @@ bool wait_fence(int fd, int timeout_ms) {
   return r > 0;
 }
 
-// --- 10-bit planar (values in the low bits) -> P010 (values in the high bits) ---
+// --- 10-bit YUV 4:2:0 -> RGBA 10:10:10:2 (BT.2020, PQ values unchanged) ---
+//
+// The Shield's gralloc has no 10-bit YUV display format, so the frame is
+// converted on the CPU, with the same maths as the GL shader: bilinear chroma
+// upsampling with centred siting (3:1 weights), BT.2020 non-constant-luminance
+// matrix, limited or full range. Fixed point, 14 fractional bits.
 
-void conv_luma(uint8_t* dst, size_t dst_stride, const uint16_t* src, int src_row, int w, int h) {
-  for (int y = 0; y < h; y++) {
-    const uint16_t* s = src + (size_t)y * src_row;
-    uint16_t* d = reinterpret_cast<uint16_t*>(dst + (size_t)y * dst_stride);
-    int x = 0;
-#if defined(__ARM_NEON)
-    for (; x + 32 <= w; x += 32) {
-      uint16x8_t a = vld1q_u16(s + x), b = vld1q_u16(s + x + 8);
-      uint16x8_t c = vld1q_u16(s + x + 16), e = vld1q_u16(s + x + 24);
-      vst1q_u16(d + x, vshlq_n_u16(a, 6));
-      vst1q_u16(d + x + 8, vshlq_n_u16(b, 6));
-      vst1q_u16(d + x + 16, vshlq_n_u16(c, 6));
-      vst1q_u16(d + x + 24, vshlq_n_u16(e, 6));
-    }
-#endif
-    for (; x < w; x++) d[x] = (uint16_t)(s[x] << 6);
-  }
+struct Coeffs { int16_t ky, krv, kgu, kgv, kbu, yoff; };
+// Chroma terms carry a factor 16 from the upsampling weights (hence /16).
+constexpr Coeffs kLimited = {19133, 1724, 192, 668, 2200, 64};
+constexpr Coeffs kFull = {16384, 1510, 168, 585, 1927, 0};
+constexpr uint32_t kAlpha = 3u << 30;
+
+inline uint32_t pack_px(int yc, int uc, int vc, const Coeffs& c) {
+  auto clip = [](int v) { v = (v + (1 << 13)) >> 14; return (uint32_t)(v < 0 ? 0 : v > 1023 ? 1023 : v); };
+  int yt = c.ky * yc;
+  uint32_t r = clip(yt + c.krv * vc);
+  uint32_t g = clip(yt - c.kgu * uc - c.kgv * vc);
+  uint32_t b = clip(yt + c.kbu * uc);
+  return r | (g << 10) | (b << 20) | kAlpha;
 }
 
-// Chroma into an interleaved CbCr plane (pixel stride 4) or two planes (2).
-void conv_chroma(uint8_t* cb, uint8_t* cr, uint32_t pixel_stride, size_t row_stride,
-                 const uint16_t* u, const uint16_t* v, int src_row, int cw, int ch) {
-  const bool interleaved = pixel_stride == 4 && cr == cb + 2;
-  for (int y = 0; y < ch; y++) {
-    const uint16_t* su = u + (size_t)y * src_row;
-    const uint16_t* sv = v + (size_t)y * src_row;
-    if (interleaved) {
-      uint16_t* d = reinterpret_cast<uint16_t*>(cb + (size_t)y * row_stride);
-      int x = 0;
 #if defined(__ARM_NEON)
-      for (; x + 8 <= cw; x += 8) {
-        uint16x8x2_t p;
-        p.val[0] = vshlq_n_u16(vld1q_u16(su + x), 6);
-        p.val[1] = vshlq_n_u16(vld1q_u16(sv + x), 6);
-        vst2q_u16(d + 2 * x, p);
-      }
+inline uint32x4_t pack4(int16x4_t yc, int16x4_t uc, int16x4_t vc, const Coeffs& c) {
+  int32x4_t yt = vmull_n_s16(yc, c.ky);
+  int32x4_t r = vmlal_n_s16(yt, vc, c.krv);
+  int32x4_t g = vmlsl_n_s16(vmlsl_n_s16(yt, uc, c.kgu), vc, c.kgv);
+  int32x4_t b = vmlal_n_s16(yt, uc, c.kbu);
+  const uint16x4_t mx = vdup_n_u16(1023);
+  uint16x4_t r16 = vmin_u16(vqrshrun_n_s32(r, 14), mx);
+  uint16x4_t g16 = vmin_u16(vqrshrun_n_s32(g, 14), mx);
+  uint16x4_t b16 = vmin_u16(vqrshrun_n_s32(b, 14), mx);
+  uint32x4_t px = vorrq_u32(vmovl_u16(r16), vshll_n_u16(g16, 10));
+  px = vorrq_u32(px, vshlq_n_u32(vmovl_u16(b16), 20));
+  return vorrq_u32(px, vdupq_n_u32(kAlpha));
+}
 #endif
-      for (; x < cw; x++) {
-        d[2 * x] = (uint16_t)(su[x] << 6);
-        d[2 * x + 1] = (uint16_t)(sv[x] << 6);
-      }
-    } else {
-      uint8_t* db = cb + (size_t)y * row_stride;
-      uint8_t* dr = cr + (size_t)y * row_stride;
-      for (int x = 0; x < cw; x++) {
-        *reinterpret_cast<uint16_t*>(db + (size_t)x * pixel_stride) = (uint16_t)(su[x] << 6);
-        *reinterpret_cast<uint16_t*>(dr + (size_t)x * pixel_stride) = (uint16_t)(sv[x] << 6);
-      }
+
+// scratch: 2 * (cw + 2) samples.
+void conv_rgb(uint8_t* dst, size_t dst_stride, const HwFrame& f, const Coeffs& c, uint16_t* scratch) {
+  const int w = f.width, h = f.height, cw = (w + 1) / 2, ch = (h + 1) / 2;
+  const auto* Y = static_cast<const uint16_t*>(f.planes[0]);
+  const auto* U = static_cast<const uint16_t*>(f.planes[1]);
+  const auto* V = static_cast<const uint16_t*>(f.planes[2]);
+  uint16_t* cu = scratch;           // vertically interpolated chroma row, 1 sample padding each side
+  uint16_t* cv = scratch + cw + 2;
+  const int coff = 512 * 16;
+  for (int y = 0; y < h; y++) {
+    const int j = y >> 1;
+    const int jn = (y & 1) ? (j + 1 < ch ? j + 1 : ch - 1) : (j > 0 ? j - 1 : 0);
+    const uint16_t* u0 = U + (size_t)j * f.row_len[1];
+    const uint16_t* u1 = U + (size_t)jn * f.row_len[1];
+    const uint16_t* v0 = V + (size_t)j * f.row_len[2];
+    const uint16_t* v1 = V + (size_t)jn * f.row_len[2];
+    int k = 0;
+#if defined(__ARM_NEON)
+    for (; k + 8 <= cw; k += 8) {
+      vst1q_u16(cu + 1 + k, vmlaq_n_u16(vld1q_u16(u1 + k), vld1q_u16(u0 + k), 3));
+      vst1q_u16(cv + 1 + k, vmlaq_n_u16(vld1q_u16(v1 + k), vld1q_u16(v0 + k), 3));
+    }
+#endif
+    for (; k < cw; k++) {
+      cu[1 + k] = (uint16_t)(3 * u0[k] + u1[k]);
+      cv[1 + k] = (uint16_t)(3 * v0[k] + v1[k]);
+    }
+    cu[0] = cu[1]; cu[cw + 1] = cu[cw];
+    cv[0] = cv[1]; cv[cw + 1] = cv[cw];
+
+    const uint16_t* yr = Y + (size_t)y * f.row_len[0];
+    uint32_t* d = reinterpret_cast<uint32_t*>(dst + (size_t)y * dst_stride);
+    int x = 0;
+#if defined(__ARM_NEON)
+    const int16x8_t yoff = vdupq_n_s16(c.yoff);
+    const int16x8_t co = vdupq_n_s16((int16_t)coff);
+    for (; x + 16 <= w; x += 16) {
+      const int kk = x >> 1;
+      uint16x8_t u_c = vld1q_u16(cu + 1 + kk), u_m = vld1q_u16(cu + kk), u_p = vld1q_u16(cu + 2 + kk);
+      uint16x8_t v_c = vld1q_u16(cv + 1 + kk), v_m = vld1q_u16(cv + kk), v_p = vld1q_u16(cv + 2 + kk);
+      uint16x8_t u_e = vmlaq_n_u16(u_m, u_c, 3), u_o = vmlaq_n_u16(u_p, u_c, 3);
+      uint16x8_t v_e = vmlaq_n_u16(v_m, v_c, 3), v_o = vmlaq_n_u16(v_p, v_c, 3);
+      uint16x8x2_t uz = vzipq_u16(u_e, u_o), vz = vzipq_u16(v_e, v_o);
+      int16x8_t ua = vsubq_s16(vreinterpretq_s16_u16(uz.val[0]), co);
+      int16x8_t ub = vsubq_s16(vreinterpretq_s16_u16(uz.val[1]), co);
+      int16x8_t va = vsubq_s16(vreinterpretq_s16_u16(vz.val[0]), co);
+      int16x8_t vb = vsubq_s16(vreinterpretq_s16_u16(vz.val[1]), co);
+      int16x8_t ya = vsubq_s16(vreinterpretq_s16_u16(vld1q_u16(yr + x)), yoff);
+      int16x8_t yb = vsubq_s16(vreinterpretq_s16_u16(vld1q_u16(yr + x + 8)), yoff);
+      vst1q_u32(d + x, pack4(vget_low_s16(ya), vget_low_s16(ua), vget_low_s16(va), c));
+      vst1q_u32(d + x + 4, pack4(vget_high_s16(ya), vget_high_s16(ua), vget_high_s16(va), c));
+      vst1q_u32(d + x + 8, pack4(vget_low_s16(yb), vget_low_s16(ub), vget_low_s16(vb), c));
+      vst1q_u32(d + x + 12, pack4(vget_high_s16(yb), vget_high_s16(ub), vget_high_s16(vb), c));
+    }
+#endif
+    for (; x < w; x++) {
+      const int kk = x >> 1;
+      const int nb = (x & 1) ? kk + 2 : kk;  // neighbour in the padded row
+      int uc = 3 * cu[1 + kk] + cu[nb] - coff;
+      int vc = 3 * cv[1 + kk] + cv[nb] - coff;
+      d[x] = pack_px(yr[x] - c.yoff, uc, vc, c);
     }
   }
 }
@@ -254,6 +316,7 @@ struct Presenter {
   float frame_rate = 0;
   int64_t frames = 0, drops = 0;
   std::string info;
+  std::vector<uint16_t> scratch;
 
   bool allocate(int w, int h) {
     std::lock_guard<std::mutex> lk(st->mu);
@@ -266,11 +329,12 @@ struct Presenter {
     d.width = (uint32_t)w;
     d.height = (uint32_t)h;
     d.layers = 1;
-    d.format = kFormatP010;
-    d.usage = kUsage;
+    d.format = kFormat;
+    d.usage = pick_usage(w, h);
+    scratch.assign(2 * ((size_t)(w + 1) / 2 + 2) + 16, 0);
     for (auto& s : st->slots) {
-      if (api().hb_allocate(&d, &s.hb) != 0) {
-        LOGW("P010 %dx%d allocation failed", w, h);
+      if (!d.usage || api().hb_allocate(&d, &s.hb) != 0) {
+        LOGW("RGBA1010102 %dx%d allocation failed", w, h);
         s.hb = nullptr;
         return false;
       }
@@ -346,10 +410,8 @@ int hw_probe(int width, int height) {
   d.width = (uint32_t)(width > 0 ? width : 1920);
   d.height = (uint32_t)(height > 0 ? height : 1080);
   d.layers = 1;
-  d.format = kFormatP010;
-  d.usage = kUsage;
   int r = 1;
-  if (a.hb_is_supported(&d)) r |= 2;
+  if (pick_usage((int)d.width, (int)d.height)) r |= 2;
   return r;
 }
 
@@ -394,26 +456,23 @@ int hw_present(void* handle, const HwFrame& f, int view_w, int view_h, int datas
 
   AHardwareBuffer_Planes planes = {};
   int r = a.hb_lock_planes(slot.hb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &planes);
-  if (r != 0 || planes.planeCount < 3) {
+  if (r != 0 || planes.planeCount < 1) {
     LOGW("lockPlanes failed: %d (planes %u)", r, planes.planeCount);
     if (r == 0) a.hb_unlock(slot.hb, nullptr);
     return HW_ERROR;
   }
   if (p->info.empty()) {
-    char buf[256];
-    snprintf(buf, sizeof buf, "P010 %dx%d: Y stride %u, CbCr pixel stride %u row %u, Cr-Cb %td",
-             f.width, f.height, planes.planes[0].rowStride, planes.planes[1].pixelStride,
-             planes.planes[1].rowStride,
-             (uint8_t*)planes.planes[2].data - (uint8_t*)planes.planes[1].data);
+    char buf[160];
+    snprintf(buf, sizeof buf, "RGBA1010102 %dx%d, row stride %u bytes", f.width, f.height,
+             planes.planes[0].rowStride);
     p->info = buf;
     LOGI("%s", buf);
   }
-  const int cw = (f.width + 1) / 2, ch = (f.height + 1) / 2;
-  conv_luma((uint8_t*)planes.planes[0].data, planes.planes[0].rowStride,
-            (const uint16_t*)f.planes[0], f.row_len[0], f.width, f.height);
-  conv_chroma((uint8_t*)planes.planes[1].data, (uint8_t*)planes.planes[2].data,
-              planes.planes[1].pixelStride, planes.planes[1].rowStride,
-              (const uint16_t*)f.planes[1], (const uint16_t*)f.planes[2], f.row_len[1], cw, ch);
+  // The caller passes the YUV dataspace: its range picks the coefficients.
+  const bool limited = dataspace == kDataspaceYuvPqLimited;
+  conv_rgb((uint8_t*)planes.planes[0].data, planes.planes[0].rowStride, f,
+           limited ? kLimited : kFull, p->scratch.data());
+  dataspace = kDataspaceRgbPq;
   int32_t acquire = -1;
   a.hb_unlock(slot.hb, &acquire);
 
