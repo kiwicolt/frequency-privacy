@@ -176,6 +176,9 @@ class SoftHdrDecoder(
     lock.notifyAll()
   }
 
+  /** Decoded frames waiting for the renderer. */
+  val queuedOutputCount: Int get() = synchronized(lock) { queuedOutputs.size }
+
   override fun dequeueOutputBuffer(): VideoDecoderOutputBuffer? = synchronized(lock) {
     exception?.let { throw it }
     aheadSum += queuedOutputs.size; aheadCount++

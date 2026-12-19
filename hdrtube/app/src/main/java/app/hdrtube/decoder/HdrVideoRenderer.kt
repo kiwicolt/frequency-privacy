@@ -38,6 +38,31 @@ class HdrVideoRenderer(
 
   override fun getName() = "HdrVideoRenderer"
 
+  // Start-up cushion. Playback normally starts as soon as one frame is ready,
+  // so a software decoder starts behind the clock and drops frames until it
+  // catches up, which at 1080p60 on a Shield TV it may never do. Holding
+  // "ready" until a few frames are decoded ahead fixes that.
+  private var cushionReady = false
+  private var cushionStartMs = 0L
+
+  override fun isReady(): Boolean {
+    if (!super.isReady()) return false
+    if (cushionReady) return true
+    val d = decoder ?: return true
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (cushionStartMs == 0L) cushionStartMs = now
+    if (d.queuedOutputCount >= CUSHION_FRAMES || now - cushionStartMs > CUSHION_MAX_WAIT_MS) {
+      cushionReady = true
+    }
+    return cushionReady
+  }
+
+  override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
+    super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)
+    cushionReady = false
+    cushionStartMs = 0L
+  }
+
   override fun supportsFormat(format: Format): Int {
     val mime = format.sampleMimeType
     if (!NativeDecoder.isAvailable ||
@@ -59,6 +84,8 @@ class HdrVideoRenderer(
     val codec = if (format.sampleMimeType == MimeTypes.VIDEO_AV1) NativeDecoder.CODEC_AV1
     else NativeDecoder.CODEC_VP9
     val inputSize = if (format.maxInputSize != Format.NO_VALUE) format.maxInputSize else 2 * 1024 * 1024
+    cushionReady = false
+    cushionStartMs = 0L
     return SoftHdrDecoder(codec, config, inputSize, colorHintsFor(format)).also {
       it.outputMode = outputModeForDecoder
       decoder = it
@@ -166,3 +193,6 @@ data class CodecString(val bitDepth: Int, val transfer: Transfer?, val bt2020: B
     }
   }
 }
+
+private const val CUSHION_FRAMES = 10
+private const val CUSHION_MAX_WAIT_MS = 3000L
