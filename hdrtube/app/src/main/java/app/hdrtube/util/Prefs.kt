@@ -46,9 +46,10 @@ class Prefs(context: Context) {
     set(v) = sp.edit().putBoolean("filmGrain", v).apply()
 
   /** Show HDR frames through the display hardware (10-bit RGB layer) rather than the GPU. */
+  /** 10-bit window buffers without EGL (HdrVideoView.preferDirect). New key: the default changed. */
   var directDisplay: Boolean
-    get() = sp.getBoolean("directDisplay", false)
-    set(v) = sp.edit().putBoolean("directDisplay", v).apply()
+    get() = sp.getBoolean("tenBitBuffers", true)
+    set(v) = sp.edit().putBoolean("tenBitBuffers", v).apply()
 
   var autoDowngrade: Boolean
     get() = sp.getBoolean("autoDowngrade", true)
