@@ -84,6 +84,7 @@ class SoftHdrDecoder(
 
   /** Frames decoded since creation (for the stats overlay). */
   @Volatile var decodedFrames = 0L
+    private set
   // Where the decode thread spends time it isn't decoding (diagnostics).
   @Volatile private var waitNoInputNs = 0L
   @Volatile private var waitNoOutputNs = 0L
@@ -99,7 +100,6 @@ class SoftHdrDecoder(
     waitNoInputNs = 0; waitNoOutputNs = 0; againSleeps = 0; aheadSum = 0; aheadCount = 0
     return s
   }
-    private set
 
   /** Why the helper process couldn't be used, if it was requested and failed. */
   @Volatile var helperError: String? = null
