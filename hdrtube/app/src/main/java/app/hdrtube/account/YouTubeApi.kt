@@ -10,9 +10,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.schabi.newpipe.extractor.Page
 import java.time.Duration
-import java.time.OffsetDateTime
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
 
 data class Channel(val id: String, val title: String)
 data class Playlist(val id: String, val title: String, val count: Int)
@@ -21,9 +18,9 @@ data class Playlist(val id: String, val title: String, val count: Int)
  * The signed-in user's YouTube data through the official YouTube Data API v3.
  * Every call blocks; run them off the main thread.
  *
- * Quota (10,000 units a day by default): every list call here costs 1 unit,
- * and the subscription feed takes uploads from each channel's public RSS feed,
- * which costs none. A feed refresh is about (subscriptions / 50) + 4 units.
+ * Quota (10,000 units a day by default): every list call here costs 1 unit.
+ * The subscription feed takes uploads from each channel's public RSS feed,
+ * which costs none, so a feed refresh is about (subscriptions / 50) + 4 units.
  */
 class YouTubeApi(
   private val accessToken: () -> String,
@@ -37,21 +34,7 @@ class YouTubeApi(
     get("channels", "part" to "snippet", "mine" to "true")
       .getArray("items").getObject(0).getObject("snippet").getString("title", "")
 
-  // ---- Subscription feed ---------------------------------------------------
-
-  @Volatile private var feed: List<VideoItem>? = null
-
-  /**
-   * Newest uploads across all subscribed channels, newest first. The first
-   * page (page == null) rebuilds the feed; later pages slice the cached one.
-   */
-  fun subscriptionFeed(page: Page?): ListPage {
-    val all = if (page == null || feed == null) buildFeed().also { feed = it } else feed!!
-    val offset = page?.id?.toIntOrNull() ?: 0
-    val end = minOf(offset + FEED_PAGE, all.size)
-    val next = if (end < all.size) Page(FEED_PAGE_URL, end.toString()) else null
-    return ListPage(all.subList(offset, end), next)
-  }
+  // ---- Subscriptions (the feed itself is library.SubscriptionFeed) -------
 
   fun subscriptions(): List<Channel> {
     val out = ArrayList<Channel>()
@@ -67,27 +50,6 @@ class YouTubeApi(
       token = json.getString("nextPageToken")
     } while (token != null && out.size < MAX_SUBSCRIPTIONS)
     return out
-  }
-
-  private fun buildFeed(): List<VideoItem> {
-    val channels = subscriptions()
-    if (channels.isEmpty()) return emptyList()
-    // Recent upload ids from every channel's RSS feed, fetched in parallel.
-    val pool = Executors.newFixedThreadPool(RSS_PARALLEL)
-    val entries = try {
-      pool.invokeAll(channels.map { c -> Callable { runCatching { ChannelRss.fetch(c.id) }.getOrDefault(emptyList()) } })
-        .flatMap { it.get() }
-    } finally {
-      pool.shutdown()
-    }
-    val newest = entries.distinctBy { it.videoId }
-      .sortedByDescending { it.publishedEpochSec }
-      .take(FEED_SIZE)
-    // Titles, durations and live state from the API; drops Shorts, premieres
-    // that haven't started, and videos the API won't show (private, removed).
-    val details = videos(newest.map { it.videoId })
-    return newest.mapNotNull { e -> details[e.videoId] }
-      .filter { v -> v.isLive || v.durationSec > SHORTS_MAX_SEC }
   }
 
   // ---- Liked videos and playlists -----------------------------------------
@@ -170,13 +132,8 @@ class YouTubeApi(
 
   companion object {
     private const val API = "https://www.googleapis.com/youtube/v3"
-    const val FEED_PAGE_URL = "hdrtube:feed"
     const val LIKED_PAGE_URL = "hdrtube:liked"
-    private const val FEED_PAGE = 40
-    private const val FEED_SIZE = 200
     private const val MAX_SUBSCRIPTIONS = 1000
-    private const val RSS_PARALLEL = 8
-    private const val SHORTS_MAX_SEC = 60
 
     private fun JsonArray.objects(): List<JsonObject> = (0 until size).mapNotNull { getObject(it) }
 
@@ -199,35 +156,8 @@ class YouTubeApi(
         thumbnailUrl = thumb,
         views = v.getObject("statistics").getString("viewCount")?.toLongOrNull() ?: 0L,
         isLive = live == "live",
+        channelUrl = sn.getString("channelId")?.let { "https://www.youtube.com/channel/$it" },
       )
     }
   }
-}
-
-/** Parses a channel's public uploads feed: youtube.com/feeds/videos.xml?channel_id=… */
-object ChannelRss {
-  data class Entry(val videoId: String, val publishedEpochSec: Long)
-
-  private val ENTRY = Regex("<entry>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL)
-  private val VIDEO_ID = Regex("<yt:videoId>([^<]+)</yt:videoId>")
-  private val PUBLISHED = Regex("<published>([^<]+)</published>")
-
-  fun fetch(channelId: String): List<Entry> {
-    val req = Request.Builder()
-      .url("https://www.youtube.com/feeds/videos.xml?channel_id=$channelId")
-      .header("User-Agent", Http.BROWSER_UA)
-      .build()
-    Http.client.newCall(req).execute().use { resp ->
-      if (!resp.isSuccessful) return emptyList()
-      return parse(resp.body?.string().orEmpty())
-    }
-  }
-
-  fun parse(xml: String): List<Entry> = ENTRY.findAll(xml).mapNotNull { m ->
-    val body = m.groupValues[1]
-    val id = VIDEO_ID.find(body)?.groupValues?.get(1)?.trim() ?: return@mapNotNull null
-    val published = PUBLISHED.find(body)?.groupValues?.get(1)?.trim()
-      ?.let { runCatching { OffsetDateTime.parse(it).toEpochSecond() }.getOrNull() } ?: 0L
-    Entry(id, published)
-  }.toList()
 }

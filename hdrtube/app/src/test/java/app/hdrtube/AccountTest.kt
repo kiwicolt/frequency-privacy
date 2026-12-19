@@ -2,9 +2,9 @@ package app.hdrtube
 
 import androidx.test.core.app.ApplicationProvider
 import app.hdrtube.account.AccountException
-import app.hdrtube.account.ChannelRss
 import app.hdrtube.account.YouTubeAccount
 import app.hdrtube.account.YouTubeApi
+import app.hdrtube.library.ChannelRss
 import com.grack.nanojson.JsonParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -39,10 +39,11 @@ class AccountTest {
   fun channelRssIsParsedLive() {
     assumeTrue(live)
     // Google for Developers
-    val entries = ChannelRss.fetch("UC_x5XG1OV2P6uZZ5FSM9Ttw")
-    println("RSS entries: ${entries.size}, newest ${entries.firstOrNull()}")
+    val feed = ChannelRss.fetch("UC_x5XG1OV2P6uZZ5FSM9Ttw")
+    val entries = feed.entries
+    println("RSS ${feed.channelTitle}: ${entries.size}, newest ${entries.firstOrNull()}")
     assertTrue(entries.size >= 5)
-    assertTrue(entries.all { it.videoId.length == 11 && it.publishedEpochSec > 1_100_000_000L })
+    assertTrue(entries.all { it.item.id.length == 11 && it.publishedEpochSec > 1_100_000_000L })
   }
 
   @Test

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send to HDRTube</title>
+<style>
+  body { font: 16px/1.5 system-ui, -apple-system, sans-serif; margin: 0; background: #111; color: #eee; }
+  main { max-width: 640px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 28px 0 6px; }
+  p, li { color: #ccc; }
+  a { color: #8ab4f8; }
+  .box { background: #1d1d1d; border-radius: 12px; padding: 16px; margin-top: 12px; }
+  input[type=file] { width: 100%; color: #ccc; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 120px; background: #000; color: #eee;
+    border: 1px solid #444; border-radius: 8px; padding: 10px; font: inherit; }
+  button { margin-top: 16px; width: 100%; padding: 14px; font: inherit; font-weight: 600; border: 0;
+    border-radius: 10px; background: #e53935; color: #fff; }
+  button:disabled { background: #555; }
+  #result { margin-top: 16px; font-weight: 600; white-space: pre-wrap; }
+  ol { padding-left: 20px; }
+  small { color: #999; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Send to HDRTube</h1>
+  <p>Add your YouTube subscriptions and playlists to the TV. Nothing leaves your home network except
+    HDRTube's own requests to YouTube for the channels you add.</p>
+
+  <h2>1. Upload a file</h2>
+  <div class="box">
+    <input id="files" type="file" multiple accept=".zip,.csv,.json,.db,.txt">
+    <p><small>Accepted: a Google Takeout <b>.zip</b>, <b>subscriptions.csv</b> or playlist .csv files from
+      Takeout, a <b>NewPipe</b> subscriptions export (.json), or a <b>FreeTube</b> export (.db / .json).</small></p>
+  </div>
+
+  <h2>…and/or 2. Paste links</h2>
+  <div class="box">
+    <textarea id="links" placeholder="One per line, for example:
+https://www.youtube.com/@mkbhd
+https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ
+https://www.youtube.com/playlist?list=PL..."></textarea>
+  </div>
+
+  <button id="send">Send to TV</button>
+  <div id="result"></div>
+
+  <h2>Getting your subscriptions from Google Takeout</h2>
+  <ol>
+    <li>Open <a href="https://takeout.google.com" target="_blank">takeout.google.com</a> and sign in.</li>
+    <li>Click <b>Deselect all</b>, then scroll down and tick <b>YouTube and YouTube Music</b>.</li>
+    <li>Click <b>All YouTube data included</b>, click <b>Deselect all</b> again, and tick only
+      <b>subscriptions</b> and <b>playlists</b>. Click OK.</li>
+    <li>Click <b>Next step</b>, then <b>Create export</b>. Google emails you a link, usually within minutes.</li>
+    <li>Download the .zip and pick it above. Your Watch later list comes along as a playlist.</li>
+  </ol>
+  <p><small>Liked videos and watch history aren't in Takeout's subscriptions or playlists. HDRTube keeps
+    everything on the TV; it never asks for your Google password.</small></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+
+// Only these files are read from a Takeout .zip. Watch history, comments,
+// your own channel and your uploads are skipped: they name channels and
+// videos that aren't subscriptions or playlists.
+const SKIP = /history|comment|chat|music[ -](library|uploads)|(^|\/)channels?\/|video metadata|(^|\/)videos?\//i;
+const WANTED = name => /\.(csv|json|db)$/i.test(name) && !SKIP.test(name);
+
+async function unzip(buf) {
+  const dv = new DataView(buf), dec = new TextDecoder();
+  let end = buf.byteLength - 22;
+  while (end >= 0 && dv.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error("That .zip file looks damaged.");
+  let count = dv.getUint16(end + 10, true), off = dv.getUint32(end + 16, true);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    if (dv.getUint32(off, true) !== 0x02014b50) break;
+    const method = dv.getUint16(off + 10, true), size = dv.getUint32(off + 20, true);
+    const nameLen = dv.getUint16(off + 28, true), extraLen = dv.getUint16(off + 30, true);
+    const commentLen = dv.getUint16(off + 32, true), local = dv.getUint32(off + 42, true);
+    const name = dec.decode(new Uint8Array(buf, off + 46, nameLen));
+    off += 46 + nameLen + extraLen + commentLen;
+    if (!WANTED(name)) continue;
+    const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
+    const data = new Uint8Array(buf, start, size);
+    let text;
+    if (method === 0) text = dec.decode(data);
+    else if (method === 8) {
+      const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      text = await new Response(stream).text();
+    } else continue;
+    out.push({ name, text });
+  }
+  return out;
+}
+
+$("send").onclick = async () => {
+  const btn = $("send"), result = $("result");
+  btn.disabled = true;
+  result.textContent = "Reading files…";
+  try {
+    const files = [];
+    for (const f of $("files").files) {
+      if (/\.zip$/i.test(f.name)) files.push(...await unzip(await f.arrayBuffer()));
+      else files.push({ name: f.name, text: await f.text() });
+    }
+    const links = $("links").value;
+    if (!files.length && !links.trim()) { result.textContent = "Pick a file or paste some links first."; return; }
+    result.textContent = "Sending to the TV… (looking up channels can take a minute)";
+    const resp = await fetch(location.pathname.replace(/\/$/, "") + "/import", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ files, links }),
+    });
+    result.textContent = (await resp.json()).message;
+  } catch (e) {
+    result.textContent = "Something went wrong: " + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+</script>
+</body>
+</html>

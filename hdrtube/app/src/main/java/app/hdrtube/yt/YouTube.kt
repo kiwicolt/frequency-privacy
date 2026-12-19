@@ -1,7 +1,13 @@
 package app.hdrtube.yt
 
 import com.grack.nanojson.JsonObject
+import app.hdrtube.account.Channel
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.channel.ChannelInfo
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
+import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
@@ -24,6 +30,8 @@ data class VideoItem(
   val thumbnailUrl: String?,
   val views: Long,
   val isLive: Boolean,
+  /** The uploader's channel page, for subscribing (any youtube.com channel URL form). */
+  val channelUrl: String? = null,
 )
 
 data class ListPage(val items: List<VideoItem>, val next: Page?)
@@ -147,8 +155,55 @@ object YouTube {
       thumbnailUrl = thumbnails.maxByOrNull { it.height }?.url,
       views = viewCount,
       isLive = streamType.name.contains("LIVE"),
+      channelUrl = uploaderUrl,
     )
   }
+
+  /** A channel's id and name from any channel link (UC id, @handle, /c/, /user/). */
+  fun resolveChannel(url: String): Channel {
+    val info = ChannelInfo.getInfo(service, url)
+    val id = CHANNEL_ID.find(info.id ?: "")?.value ?: CHANNEL_ID.find(info.url ?: "")?.value
+      ?: throw PlaybackException("No channel at $url")
+    return Channel(id, info.name ?: "")
+  }
+
+  fun channelIdIn(url: String?): String? = url?.let { CHANNEL_ID.find(it)?.value }
+
+  private val CHANNEL_ID = Regex("UC[A-Za-z0-9_-]{22}")
+
+  /** A channel's uploads, newest first, paged. Shorts and live tabs are not included. */
+  fun channelVideos(url: String): suspend (Page?) -> ListPage {
+    var tab: ListLinkHandler? = null
+    return { page ->
+      val t = tab ?: ChannelInfo.getInfo(service, url).tabs
+        .let { tabs -> tabs.firstOrNull { ChannelTabs.VIDEOS in it.contentFilters } ?: tabs.first() }
+        .also { tab = it }
+      if (page == null) {
+        val info = ChannelTabInfo.getInfo(service, t)
+        ListPage(info.relatedItems.mapNotNull { (it as? StreamInfoItem)?.toItem() }, info.nextPage)
+      } else {
+        val more = ChannelTabInfo.getMoreItems(service, t, page)
+        ListPage(more.items.mapNotNull { (it as? StreamInfoItem)?.toItem() }, more.nextPage)
+      }
+    }
+  }
+
+  /** A public (or unlisted) playlist's title. */
+  fun playlistTitle(playlistId: String): String =
+    PlaylistInfo.getInfo(service, playlistUrl(playlistId)).name ?: playlistId
+
+  fun playlist(playlistId: String, page: Page?): ListPage {
+    val url = playlistUrl(playlistId)
+    return if (page == null) {
+      val info = PlaylistInfo.getInfo(service, url)
+      ListPage(info.relatedItems.mapNotNull { it.toItem() }, info.nextPage)
+    } else {
+      val more = PlaylistInfo.getMoreItems(service, url, page)
+      ListPage(more.items.mapNotNull { it.toItem() }, more.nextPage)
+    }
+  }
+
+  private fun playlistUrl(id: String) = "https://www.youtube.com/playlist?list=$id"
 
   /**
    * Fetches the format list with the visionOS InnerTube client (the client

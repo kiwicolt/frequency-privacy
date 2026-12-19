@@ -134,6 +134,8 @@ dependencies {
   implementation("androidx.recyclerview:recyclerview:1.4.0")
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
   implementation("com.squareup.okhttp3:okhttp:4.12.0")
+  // QR code for the import page address (encoder only, pure Java).
+  implementation("com.google.zxing:core:3.5.3")
   implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
   // Same nanojson fork the extractor is built against (its JSON types appear in our code).
   implementation("com.github.TeamNewPipe:nanojson:e9d656ddb49a412a5a0a5d5ef20ca7ef09549996")

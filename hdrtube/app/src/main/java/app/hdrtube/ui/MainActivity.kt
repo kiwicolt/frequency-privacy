@@ -27,7 +27,11 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.hdrtube.R
 import app.hdrtube.account.YouTubeAccount
+import app.hdrtube.account.Channel
 import app.hdrtube.account.YouTubeApi
+import app.hdrtube.library.Library
+import app.hdrtube.library.SubscriptionFeed
+import app.hdrtube.library.VideoLookup
 import app.hdrtube.util.ImageLoader
 import app.hdrtube.util.Prefs
 import app.hdrtube.yt.ListPage
@@ -51,8 +55,10 @@ class MainActivity : ComponentActivity() {
   private lateinit var shortcuts: LinearLayout
   private lateinit var account: YouTubeAccount
   private val api by lazy { YouTubeApi(account) }
+  private lateinit var library: Library
   private var shownSignedIn: Boolean? = null
-  private val adapter = VideoAdapter { openVideo(it.id) }
+  private var shownLibrary = -1
+  private val adapter = VideoAdapter({ openVideo(it.id) }, { showVideoMenu(it) })
 
   private var loader: (suspend (Page?) -> ListPage)? = null
   private var nextPage: Page? = null
@@ -64,6 +70,7 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     prefs = Prefs(this)
     account = YouTubeAccount(this)
+    library = Library.get(this)
 
     val root = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
@@ -138,36 +145,53 @@ class MainActivity : ComponentActivity() {
     setContentView(root)
 
     intent?.data?.toString()?.let { YouTube.parseVideoId(it) }?.let { openVideo(it) }
-    if (account.isSignedIn) showSubscriptions() else showHdrShowcase()
+    showHome()
   }
+
+  private val hasSubscriptions get() = account.isSignedIn || library.channels().isNotEmpty()
+
+  private fun showHome() = if (hasSubscriptions) showSubscriptions() else showHdrShowcase()
 
   override fun onResume() {
     super.onResume()
-    // Coming back from the Account screen after signing in or out.
-    if (shownSignedIn != null && shownSignedIn != account.isSignedIn) {
+    // Coming back from the Account or My subscriptions screen with changes.
+    if (shownSignedIn != null && (shownSignedIn != account.isSignedIn || shownLibrary != library.version)) {
+      val had = shownSubscriptions
       buildShortcuts()
-      if (account.isSignedIn) showSubscriptions() else showHdrShowcase()
+      if (had != hasSubscriptions || status.text.startsWith("Subscriptions")) showHome()
     }
   }
+
+  private var shownSubscriptions = false
 
   private fun buildShortcuts() {
     val signedIn = account.isSignedIn
     shownSignedIn = signedIn
+    shownLibrary = library.version
+    shownSubscriptions = hasSubscriptions
     shortcuts.removeAllViews()
     val openAccount = { startActivity(Intent(this, AccountActivity::class.java)) }
-    // Signed out: "Sign in" goes first so it's visible on narrow (phone) screens.
-    if (!signedIn) shortcuts.addView(button("Sign in") { openAccount() })
-    if (signedIn) {
+    val openLibrary = { startActivity(Intent(this, LibraryActivity::class.java)) }
+    // Google sign-in only when this build carries an OAuth client: without one
+    // it would ask users to create their own in Google Cloud.
+    val canSignIn = account.hasBuiltInClient || account.isConfigured
+    // Nothing added yet: the way to add subscriptions goes first so it's
+    // visible on narrow (phone) screens.
+    if (!hasSubscriptions) {
+      shortcuts.addView(button("Add subscriptions") { openLibrary() })
+      if (canSignIn) shortcuts.addView(button("Sign in") { openAccount() })
+    } else {
       shortcuts.addView(button("Subscriptions") { showSubscriptions() })
-      shortcuts.addView(button("Liked") { showList("Liked videos") { p -> api.liked(p) } })
-      shortcuts.addView(button("Playlists") { pickPlaylist() })
     }
+    if (signedIn) shortcuts.addView(button("Liked") { showList("Liked videos") { p -> api.liked(p) } })
+    if (signedIn || library.playlists().isNotEmpty()) shortcuts.addView(button("Playlists") { pickPlaylist() })
     shortcuts.addView(button("HDR showcase") { showHdrShowcase() })
     shortcuts.addView(button("Open URL / ID") { promptUrl() })
     for (k in runCatching { YouTube.kiosks() }.getOrDefault(emptyList())) {
       shortcuts.addView(button(k.title) { showList(k.title) { p -> YouTube.kiosk(k.id, p) } })
     }
-    if (signedIn) shortcuts.addView(button("Account") { openAccount() })
+    if (hasSubscriptions) shortcuts.addView(button("My subscriptions") { openLibrary() })
+    if (signedIn || (hasSubscriptions && canSignIn)) shortcuts.addView(button(if (signedIn) "Account" else "Sign in") { openAccount() })
     shortcuts.addView(button("Settings") { startActivity(Intent(this, SettingsActivity::class.java)) })
     shortcuts.addView(button("Diagnostics") { startActivity(Intent(this, DiagnosticsActivity::class.java)) })
   }
@@ -176,30 +200,103 @@ class MainActivity : ComponentActivity() {
 
   private fun showSubscriptions() {
     status.text = "Subscriptions  ·  checking your channels for new uploads…"
-    showList("Subscriptions") { p -> api.subscriptionFeed(p) }
+    val signedIn = account.isSignedIn
+    val feed = SubscriptionFeed(
+      channels = {
+        val local = library.channels()
+        if (!signedIn) local
+        else runCatching { api.subscriptions() + local }.getOrElse { if (local.isEmpty()) throw it else local }
+      },
+      details = if (signedIn) { ids -> api.videos(ids) } else null,
+    )
+    showList("Subscriptions") { p -> feed.page(p) }
   }
+
+  /** Long-press OK (or Menu) on a video: play it, its channel, subscribe. */
+  private fun showVideoMenu(v: VideoItem) {
+    val url = v.channelUrl
+    val name = v.channel.ifBlank { "this channel" }
+    val knownId = YouTube.channelIdIn(url)
+    val subscribed = knownId != null && library.isSubscribed(knownId)
+    val actions = ArrayList<Pair<String, () -> Unit>>()
+    actions += "Play" to { openVideo(v.id) }
+    if (url != null) {
+      actions += "More from $name" to { showList(name, YouTube.channelVideos(url)) }
+      actions += if (subscribed) "Unsubscribe from $name" to { library.removeChannel(knownId!!); afterLibraryChange("Removed $name") }
+      else "Subscribe to $name" to { subscribe(url, v.channel) }
+    }
+    AlertDialog.Builder(this)
+      .setTitle(v.title)
+      .setItems(actions.map { it.first }.toTypedArray()) { _, i -> actions[i].second() }
+      .show()
+  }
+
+  private fun subscribe(channelUrl: String, name: String) {
+    lifecycleScope.launch {
+      val ch = withContext(Dispatchers.IO) {
+        runCatching {
+          YouTube.channelIdIn(channelUrl)?.let { Channel(it, name) } ?: YouTube.resolveChannel(channelUrl)
+        }
+      }.getOrElse {
+        Toast.makeText(this@MainActivity, "Couldn't find that channel: ${it.message}", Toast.LENGTH_SHORT).show()
+        return@launch
+      }
+      library.addChannels(listOf(ch))
+      afterLibraryChange("Subscribed to ${ch.title.ifBlank { name }} on this TV")
+    }
+  }
+
+  private fun afterLibraryChange(message: String) {
+    Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    // Keep the current list; just update the buttons.
+    buildShortcuts()
+  }
+
+  private class PlaylistEntry(val label: String, val title: String, val source: suspend (Page?) -> ListPage)
 
   private fun pickPlaylist() {
     progress.visibility = View.VISIBLE
+    val signedIn = account.isSignedIn
     lifecycleScope.launch {
-      val result = withContext(Dispatchers.IO) { runCatching { api.playlists() } }
-      progress.visibility = View.GONE
-      val lists = result.getOrElse {
-        status.text = "Playlists  ·  error: ${it.message ?: it.javaClass.simpleName}"
-        return@launch
+      val entries = ArrayList<PlaylistEntry>()
+      for (pl in library.playlists()) {
+        entries += if (pl.remoteId != null) {
+          val id = pl.remoteId
+          PlaylistEntry(pl.title, pl.title) { p -> YouTube.playlist(id, p) }
+        } else {
+          PlaylistEntry("${pl.title}  (${pl.videoIds.size})", pl.title) { p -> localPlaylistPage(pl.videoIds, p, signedIn) }
+        }
       }
-      if (lists.isEmpty()) {
-        Toast.makeText(this@MainActivity, "You have no playlists.", Toast.LENGTH_SHORT).show()
+      var error: Throwable? = null
+      if (signedIn) {
+        val result = withContext(Dispatchers.IO) { runCatching { api.playlists() } }
+        result.getOrElse { error = it; emptyList() }.forEach { pl ->
+          entries += PlaylistEntry("${pl.title}  (${pl.count})", pl.title) { p -> api.playlistVideos(pl.id, p) }
+        }
+      }
+      progress.visibility = View.GONE
+      if (entries.isEmpty()) {
+        val e = error
+        if (e != null) status.text = "Playlists  ·  error: ${e.message ?: e.javaClass.simpleName}"
+        else Toast.makeText(this@MainActivity, "You have no playlists.", Toast.LENGTH_SHORT).show()
         return@launch
       }
       AlertDialog.Builder(this@MainActivity)
         .setTitle("Your playlists")
-        .setItems(lists.map { "${it.title}  (${it.count})" }.toTypedArray()) { _, i ->
-          val pl = lists[i]
-          showList(pl.title) { p -> api.playlistVideos(pl.id, p) }
-        }
+        .setItems(entries.map { it.label }.toTypedArray()) { _, i -> showList(entries[i].title, entries[i].source) }
         .show()
     }
+  }
+
+  /** A page of an imported playlist: 40 ids at a time, looked up for titles. */
+  private fun localPlaylistPage(ids: List<String>, page: Page?, signedIn: Boolean): ListPage {
+    val offset = page?.id?.toIntOrNull() ?: 0
+    val slice = ids.subList(minOf(offset, ids.size), minOf(offset + 40, ids.size))
+    val items = if (signedIn) {
+      runCatching { api.videos(slice).let { m -> slice.mapNotNull { m[it] } } }.getOrNull() ?: VideoLookup.items(slice)
+    } else VideoLookup.items(slice)
+    val end = offset + slice.size
+    return ListPage(items, if (end < ids.size) Page("hdrtube:local", end.toString()) else null)
   }
 
   private fun button(label: String, onClick: () -> Unit) = Button(this).apply {
@@ -273,7 +370,7 @@ class MainActivity : ComponentActivity() {
   private fun openVideo(id: String) = startActivity(PlayerActivity.intent(this, id))
 }
 
-private class VideoAdapter(val onClick: (VideoItem) -> Unit) : RecyclerView.Adapter<VideoAdapter.Holder>() {
+private class VideoAdapter(val onClick: (VideoItem) -> Unit, val onMenu: (VideoItem) -> Unit) : RecyclerView.Adapter<VideoAdapter.Holder>() {
   val items = ArrayList<VideoItem>()
 
   class Holder(val root: LinearLayout, val thumb: ImageView, val title: TextView, val meta: TextView) :
@@ -313,6 +410,11 @@ private class VideoAdapter(val onClick: (VideoItem) -> Unit) : RecyclerView.Adap
       .filter { it.isNotEmpty() }.joinToString("  ·  ")
     ImageLoader.load(h.thumb, v.thumbnailUrl)
     h.root.setOnClickListener { onClick(v) }
+    // Holding OK on a TV remote is a long click; Menu works too.
+    h.root.setOnLongClickListener { onMenu(v); true }
+    h.root.setOnKeyListener { _, code, e ->
+      if (code == KeyEvent.KEYCODE_MENU && e.action == KeyEvent.ACTION_UP) { onMenu(v); true } else false
+    }
   }
 
   override fun getItemCount() = items.size
