@@ -36,8 +36,9 @@ android {
     }
   }
 
-  // A fixed key so newer builds install over older ones. Personal sideload use only.
   signingConfigs {
+    // Committed on purpose so anyone's local build installs over their own
+    // previous one. Never used for published releases.
     create("sideload") {
       val props = Properties().apply { rootProject.file("signing/sideload.properties").inputStream().use { load(it) } }
       storeFile = rootProject.file("signing/" + props.getProperty("storeFile"))
@@ -45,12 +46,20 @@ android {
       keyAlias = props.getProperty("keyAlias")
       keyPassword = props.getProperty("keyPassword")
     }
+    // Published releases: a private key supplied by CI (repository secrets).
+    val keystore = System.getenv("HDRTUBE_KEYSTORE")
+    if (!keystore.isNullOrBlank()) create("release") {
+      storeFile = file(keystore)
+      storePassword = System.getenv("HDRTUBE_KEYSTORE_PASSWORD")
+      keyAlias = System.getenv("HDRTUBE_KEY_ALIAS")
+      keyPassword = System.getenv("HDRTUBE_KEY_PASSWORD")
+    }
   }
 
   buildTypes {
     release {
       isMinifyEnabled = false
-      signingConfig = signingConfigs.getByName("sideload")
+      signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("sideload")
     }
     debug {
       signingConfig = signingConfigs.getByName("sideload")
