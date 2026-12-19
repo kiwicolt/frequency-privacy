@@ -35,7 +35,7 @@ jobs:
           path: |
             hdrtube/native/src
             hdrtube/native/out
-          key: native-${{ hashFiles('hdrtube/native/build_native.sh') }}
+          key: native-${{ hashFiles('hdrtube/native/build_native.sh', 'hdrtube/native/patches/**') }}
       - name: Build APK
         env:
           # The app's own OAuth client (repository secrets); empty means users enter their own.

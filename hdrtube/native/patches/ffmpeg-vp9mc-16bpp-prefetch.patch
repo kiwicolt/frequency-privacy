@@ -1,0 +1,51 @@
+diff --git a/libavcodec/aarch64/vp9mc_16bpp_neon.S b/libavcodec/aarch64/vp9mc_16bpp_neon.S
+index 53b372c..e05c875 100644
+--- a/libavcodec/aarch64/vp9mc_16bpp_neon.S
++++ b/libavcodec/aarch64/vp9mc_16bpp_neon.S
+@@ -152,6 +152,24 @@ function \type\()_8tap_\size\()h
+         sub             x2,  x2,  #6
+         add             x6,  x0,  x1
+         add             x7,  x2,  x3
++        // Software prefetch of the source rows (HDRTube): the reference
++        // frames don't fit in the L2 cache, and the loads below otherwise
++        // stall on DRAM for most of this function's time on Cortex-A57.
++        // Each row pair prefetches the pair 4 rows ahead (x10 = 4 * stride);
++        // rows 2 and 3 are started here. A row spans the bytes
++        // [x2, x2 + x5 + 14): its first, second and last cache lines are
++        // touched, which covers rows of up to 64 pixels at any alignment.
++        lsl             x10, x3,  #2
++        add             x11, x7,  x3
++        add             x12, x11, x3
++        prfm            pldl1keep, [x11]
++        prfm            pldl1keep, [x12]
++        prfm            pldl1keep, [x11, #64]
++        prfm            pldl1keep, [x12, #64]
++        add             x13, x11, x5
++        add             x14, x12, x5
++        prfum           pldl1keep, [x13, #12]
++        prfum           pldl1keep, [x14, #12]
+         add             x1,  x1,  x1
+         add             x3,  x3,  x3
+         // Only size >= 16 loops horizontally and needs
+@@ -169,6 +187,21 @@ function \type\()_8tap_\size\()h
+         // Load the filter vector
+         ld1             {v0.8h},  [x9]
+ 1:
++        add             x11, x2,  x10
++        add             x12, x7,  x10
++        prfm            pldl1keep, [x11]
++        prfm            pldl1keep, [x12]
++.if \size >= 16
++        prfm            pldl1keep, [x11, #64]
++        prfm            pldl1keep, [x12, #64]
++        add             x13, x11, x5
++        add             x14, x12, x5
++        prfum           pldl1keep, [x13, #12]
++        prfum           pldl1keep, [x14, #12]
++.else
++        prfum           pldl1keep, [x11, #28]
++        prfum           pldl1keep, [x12, #28]
++.endif
+ .if \size >= 16
+         mov             x9,  x5
+ .endif

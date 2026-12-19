@@ -7,6 +7,8 @@
 #         host                              (Linux host build, for tests)
 #
 # Output: <out_dir>/<target>/{include,lib} (default out_dir: native/out)
+#
+# patches/ffmpeg-*.patch are applied to the FFmpeg source (see each patch).
 set -euo pipefail
 
 TARGET="${1:?target}"
@@ -17,8 +19,11 @@ DAV1D_TAG="1.5.5"
 FFMPEG_TAG="n9.1"
 JOBS="$(nproc 2>/dev/null || echo 4)"
 
+PATCHES=("$HERE"/patches/ffmpeg-*.patch)
+PATCH_SUM="$(cat "${PATCHES[@]}" | cksum | cut -d' ' -f1)"
+
 PREFIX="$OUT_ROOT/$TARGET"
-STAMP="$PREFIX/.stamp-$DAV1D_TAG-$FFMPEG_TAG"
+STAMP="$PREFIX/.stamp-$DAV1D_TAG-$FFMPEG_TAG-$PATCH_SUM"
 if [[ -f "$STAMP" ]]; then
   echo "native libs for $TARGET are up to date"
   exit 0
@@ -29,6 +34,13 @@ mkdir -p "$SRC"
   https://github.com/videolan/dav1d.git "$SRC/dav1d"
 [[ -d "$SRC/ffmpeg" ]] || git clone -q --depth 1 --branch "$FFMPEG_TAG" \
   https://github.com/FFmpeg/FFmpeg.git "$SRC/ffmpeg"
+for p in "${PATCHES[@]}"; do
+  if git -C "$SRC/ffmpeg" apply --reverse --check "$p" 2>/dev/null; then
+    continue  # already applied
+  fi
+  git -C "$SRC/ffmpeg" apply "$p"
+  echo "applied $(basename "$p")"
+done
 
 rm -rf "$PREFIX"
 mkdir -p "$PREFIX"

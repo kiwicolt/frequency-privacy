@@ -28,7 +28,7 @@ jobs:
           path: |
             hdrtube/native/src
             hdrtube/native/out
-          key: native-${{ hashFiles('hdrtube/native/build_native.sh') }}
+          key: native-${{ hashFiles('hdrtube/native/build_native.sh', 'hdrtube/native/patches/**') }}
       - name: Build native libraries
         run: ./gradlew --no-daemon :app:buildNativeLibs || (sleep 60 && ./gradlew --no-daemon :app:buildNativeLibs) || (sleep 180 && ./gradlew --no-daemon :app:buildNativeLibs)
       - name: Build static benchmark executables
