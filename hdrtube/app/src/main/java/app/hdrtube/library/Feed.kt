@@ -4,6 +4,7 @@ import app.hdrtube.account.Channel
 import app.hdrtube.net.Http
 import app.hdrtube.yt.ListPage
 import app.hdrtube.yt.VideoItem
+import app.hdrtube.yt.YouTube
 import com.grack.nanojson.JsonParser
 import okhttp3.Request
 import org.schabi.newpipe.extractor.Page
@@ -41,7 +42,11 @@ class SubscriptionFeed(
   private fun build(): List<VideoItem> {
     val list = channels().distinctBy { it.id }
     if (list.isEmpty()) return emptyList()
-    val results = parallel(list) { c -> runCatching { ChannelRss.fetch(c.id) }.getOrNull() }
+    val results = parallel(list) { c ->
+      runCatching { ChannelRss.fetch(c.id) }.getOrNull()
+        // YouTube's feed server fails now and then; the channel page still works.
+        ?: runCatching { fromChannelPage(c) }.getOrNull()
+    }
     failedChannels = results.count { it == null }
     val newest = results.filterNotNull().flatMap { it.entries }
       .filter { !it.isShort }
@@ -52,6 +57,11 @@ class SubscriptionFeed(
     val byId = runCatching { api(newest.map { it.item.id }) }.getOrNull() ?: return newest.map { it.item }
     return newest.mapNotNull { e -> byId[e.item.id] }.filter { v -> v.isLive || v.durationSec > SHORTS_MAX_SEC }
   }
+
+  private fun fromChannelPage(c: Channel) = ChannelRss.Feed(
+    c.title,
+    YouTube.channelLatest(c.id).take(15).map { (item, published) -> ChannelRss.Entry(item, published, isShort = false) },
+  )
 
   companion object {
     const val PAGE_URL = "hdrtube:feed"

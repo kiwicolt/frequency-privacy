@@ -188,6 +188,18 @@ object YouTube {
     }
   }
 
+  /**
+   * A channel's newest uploads (Videos tab, so no Shorts) with their upload
+   * times, which YouTube gives only roughly ("2 days ago"). Used when the
+   * channel's feed doesn't answer.
+   */
+  fun channelLatest(channelId: String): List<Pair<VideoItem, Long>> {
+    val info = ChannelInfo.getInfo(service, "https://www.youtube.com/channel/$channelId")
+    val tab = info.tabs.firstOrNull { ChannelTabs.VIDEOS in it.contentFilters } ?: return emptyList()
+    return ChannelTabInfo.getInfo(service, tab).relatedItems.mapNotNull { it as? StreamInfoItem }
+      .mapNotNull { s -> s.toItem()?.let { it to (s.uploadDate?.instant?.epochSecond ?: 0L) } }
+  }
+
   /** A public (or unlisted) playlist's title. */
   fun playlistTitle(playlistId: String): String =
     PlaylistInfo.getInfo(service, playlistUrl(playlistId)).name ?: playlistId

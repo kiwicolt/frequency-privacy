@@ -368,6 +368,18 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun openVideo(id: String) = startActivity(PlayerActivity.intent(this, id))
+
+  /** Menu on a focused video opens its menu, like holding OK. */
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (event.keyCode == KeyEvent.KEYCODE_MENU) {
+      val item = currentFocus?.let { grid.findContainingItemView(it) }?.tag as? VideoItem
+      if (item != null) {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) showVideoMenu(item)
+        return true
+      }
+    }
+    return super.dispatchKeyEvent(event)
+  }
 }
 
 private class VideoAdapter(val onClick: (VideoItem) -> Unit, val onMenu: (VideoItem) -> Unit) : RecyclerView.Adapter<VideoAdapter.Holder>() {
@@ -412,12 +424,7 @@ private class VideoAdapter(val onClick: (VideoItem) -> Unit, val onMenu: (VideoI
     h.root.setOnClickListener { onClick(v) }
     // Holding OK on a TV remote is a long click; Menu works too.
     h.root.setOnLongClickListener { onMenu(v); true }
-    h.root.setOnKeyListener { _, code, e ->
-      if (code != KeyEvent.KEYCODE_MENU) return@setOnKeyListener false
-      // Take the whole press, or the activity's own Menu handling gets the up.
-      if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) onMenu(v)
-      true
-    }
+    h.root.tag = v // for the Menu key (MainActivity.dispatchKeyEvent)
   }
 
   override fun getItemCount() = items.size
