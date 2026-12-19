@@ -1,5 +1,6 @@
 package app.hdrtube.render
 
+import kotlin.math.roundToInt
 import android.content.Context
 import android.graphics.PixelFormat
 import android.opengl.EGL14
@@ -91,6 +92,36 @@ class HdrVideoView @JvmOverloads constructor(
   }
 
   @Volatile private var requestedHdr = true
+
+  private var contentW = 0
+  private var contentH = 0
+
+  /**
+   * Renders into a buffer about the size of the video, not the screen, and
+   * lets the display hardware upscale. On a 4K TV this cuts the GPU's
+   * per-frame memory traffic ~4x (a 4K half-float frame is 66 MB), which the
+   * CPU decoder shares on Tegra.
+   */
+  fun setContentSize(width: Int, height: Int) {
+    contentW = width
+    contentH = height
+    post { applyBufferSize() }
+  }
+
+  private fun applyBufferSize() {
+    val vw = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+    val vh = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+    if (contentW <= 0 || contentH <= 0 || vw <= 0 || vh <= 0) return
+    // Largest scale-down that still holds the whole video at full resolution.
+    val s = minOf(vw.toFloat() / contentW, vh.toFloat() / contentH)
+    if (s <= 1.05f) { holder.setSizeFromLayout(); return }
+    holder.setFixedSize((vw / s).roundToInt() and 1.inv(), (vh / s).roundToInt() and 1.inv())
+  }
+
+  override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    super.onSizeChanged(w, h, oldw, oldh)
+    applyBufferSize()
+  }
 
   // VideoDecoderOutputBufferRenderer: called on the playback thread when a frame is due.
   override fun setOutputBuffer(outputBuffer: VideoDecoderOutputBuffer) {

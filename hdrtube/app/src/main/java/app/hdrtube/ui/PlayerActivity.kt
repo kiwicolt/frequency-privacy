@@ -82,6 +82,8 @@ class PlayerActivity : ComponentActivity() {
   private var renderedAtLastCheck = 0L
   /** Don't judge the window that contains start-up or a resolution switch: both drop frames briefly. */
   private var skipWatchdogWindow = true
+  /** Consecutive 5 s windows with too many drops; two in a row means sustained. */
+  private var badWindows = 0
   private var maxAllowedHeight = Int.MAX_VALUE
   private val ui = Handler(Looper.getMainLooper())
 
@@ -149,6 +151,7 @@ class PlayerActivity : ComponentActivity() {
       hdrView.visibility = View.VISIBLE
       sdrView.visibility = View.GONE
       hdrView.contentFrameRate = sel!!.video.last().fps.toFloat()
+      hdrView.setContentSize(sel.video.last().width, sel.video.last().height)
       if (Build.VERSION.SDK_INT >= 26) window.colorMode = ActivityInfo.COLOR_MODE_HDR
     } else {
       hdrView.visibility = View.GONE
@@ -241,13 +244,15 @@ class PlayerActivity : ComponentActivity() {
         val dDropped = droppedFrames - droppedAtLastCheck
         val total = dRendered + dDropped
         if (skipWatchdogWindow) skipWatchdogWindow = false
-        else if (total > 60 && dDropped * 100 / total > 12) {
+        else if (total > 60 && dDropped * 100 / total > 12 && ++badWindows >= 2) {
+          badWindows = 0
           // First try the other HDR codec at the same resolution (on a Shield TV's
           // Cortex-A57, VP9 decodes ~30% faster than AV1); only then drop resolution.
           // A codec switch restarts playback and schedules its own watchdog.
           if (switchCodec(sel)) return
           downgrade(sel.video)
         }
+        if (total > 60 && dDropped * 100 / total <= 12) badWindows = 0
         renderedAtLastCheck = rendered
         droppedAtLastCheck = droppedFrames
       }
@@ -278,7 +283,7 @@ class PlayerActivity : ComponentActivity() {
     ui.removeCallbacks(statsTick)
     p.release()
     player = null
-    droppedFrames = 0; droppedAtLastCheck = 0; renderedAtLastCheck = 0
+    droppedFrames = 0; droppedAtLastCheck = 0; renderedAtLastCheck = 0; badWindows = 0
     skipWatchdogWindow = true
     start(d)
     player?.seekTo(position)
