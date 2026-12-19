@@ -300,6 +300,10 @@ JNIEXPORT jint JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwProbe(JNIEnv*, 
   return hw_probe(w, h);
 }
 
+JNIEXPORT jstring JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwSurvey(JNIEnv* env, jclass) {
+  return env->NewStringUTF(hw_survey().c_str());
+}
+
 JNIEXPORT jlong JNICALL Java_app_hdrtube_decoder_NativeDecoder_nHwCreate(JNIEnv* env, jclass, jobject surface) {
   ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
   if (!win) return 0;

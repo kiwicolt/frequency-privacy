@@ -106,6 +106,7 @@ class HdrVideoView @JvmOverloads constructor(
     } else 0
     direct = probe and 3 == 3
     if (preferDirect && useHdr) Log.i(TAG, "direct display path: probe=$probe, using=${direct}")
+    if (preferDirect && useHdr && probe != 0) Log.i(TAG, "display buffers: " + NativeDecoder.nHwSurvey())
   }
 
   @Volatile private var requestedHdr = true

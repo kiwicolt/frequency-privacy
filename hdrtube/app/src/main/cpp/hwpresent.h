@@ -3,6 +3,8 @@
 
 #include <android/native_window.h>
 
+#include <string>
+
 enum { HW_OK = 0, HW_DROPPED = 1, HW_ERROR = -1 };
 
 // A decoded picture: three planes of 16-bit samples holding 10-bit values.
@@ -15,6 +17,8 @@ struct HwFrame {
 // Bit 0: the platform has the APIs (Android 10+). Bit 1: P010 buffers usable
 // by the display hardware can be allocated.
 int hw_probe(int width, int height);
+// Which display buffer formats/usages this device supports, for diagnostics.
+std::string hw_survey();
 void* hw_create(ANativeWindow* window);
 void hw_set_frame_rate(void* presenter, float fps);
 // md: SMPTE 2086 primaries/white (8 floats), max/min luminance, MaxCLL, MaxFALL; or null.

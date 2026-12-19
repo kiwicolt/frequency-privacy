@@ -72,6 +72,7 @@ object NativeDecoder {
   const val HW_DROPPED = 1
   /** Bit 0: Android 10+ APIs present; bit 1: P010 display buffers supported. */
   @JvmStatic external fun nHwProbe(width: Int, height: Int): Int
+  @JvmStatic external fun nHwSurvey(): String
   @JvmStatic external fun nHwCreate(surface: android.view.Surface): Long
   @JvmStatic external fun nHwSetFrameRate(presenter: Long, fps: Float)
   /** Converts a held picture to P010 and shows it. HW_OK, HW_DROPPED (no free buffer) or < 0. */

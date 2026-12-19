@@ -298,6 +298,47 @@ struct Presenter {
 
 }  // namespace
 
+std::string hw_survey() {
+  const Api& a = api();
+  if (!a.ok) return "no API";
+  struct F { uint32_t f; const char* n; } fmts[] = {
+      {0x36, "P010"}, {0x2B, "RGBA1010102"}, {0x16, "RGBA_FP16"}, {0x23, "YCbCr420_888"},
+      {0x32315659, "YV12"}, {0x1, "RGBA8888"}};
+  struct U { uint64_t u; const char* n; } uses[] = {
+      {AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, "cpu"},
+      {AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY, "cpu+hwc"},
+      {AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, "cpu+gpu"},
+      {AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, "cpuR+gpu"},
+      {AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY, "gpu+hwc"},
+      {AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+           AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY, "render+hwc"}};
+  std::string out;
+  for (auto& f : fmts) {
+    out += f.n;
+    out += ":";
+    for (auto& u : uses) {
+      AHardwareBuffer_Desc d = {};
+      d.width = 1920; d.height = 1080; d.layers = 1; d.format = f.f; d.usage = u.u;
+      int sup = a.hb_is_supported(&d);
+      AHardwareBuffer* hb = nullptr;
+      int al = a.hb_allocate(&d, &hb);
+      char lock = '-';
+      if (al == 0 && hb && (u.u & AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK)) {
+        AHardwareBuffer_Planes pl = {};
+        int r = a.hb_lock_planes(hb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &pl);
+        lock = r == 0 ? (char)('0' + pl.planeCount) : 'x';
+        if (r == 0) a.hb_unlock(hb, nullptr);
+      }
+      if (hb) a.hb_release(hb);
+      char buf[64];
+      snprintf(buf, sizeof buf, " %s=%d%c%c", u.n, sup, al == 0 ? 'A' : 'a', lock);
+      out += buf;
+    }
+    out += "; ";
+  }
+  return out;
+}
+
 int hw_probe(int width, int height) {
   const Api& a = api();
   if (!a.ok) return 0;
