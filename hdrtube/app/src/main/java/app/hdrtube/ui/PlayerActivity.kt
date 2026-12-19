@@ -244,7 +244,9 @@ class PlayerActivity : ComponentActivity() {
         else if (total > 60 && dDropped * 100 / total > 12) {
           // First try the other HDR codec at the same resolution (on a Shield TV's
           // Cortex-A57, VP9 decodes ~30% faster than AV1); only then drop resolution.
-          if (!switchCodec(sel)) downgrade(sel.video)
+          // A codec switch restarts playback and schedules its own watchdog.
+          if (switchCodec(sel)) return
+          downgrade(sel.video)
         }
         renderedAtLastCheck = rendered
         droppedAtLastCheck = droppedFrames
